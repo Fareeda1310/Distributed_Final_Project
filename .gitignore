@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local virtual environments and project archive
+.venv_old/
+Distributed_Final_Project.zip
