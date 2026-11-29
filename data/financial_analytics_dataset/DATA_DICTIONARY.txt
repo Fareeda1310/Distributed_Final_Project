@@ -1,0 +1,32 @@
+DATA DICTIONARY
+===============
+investors.csv:
+- investor_id: unique synthetic investor identifier
+- age: age in years
+- annual_income_usd: annual income in USD
+- investment_amount_usd: invested amount in USD
+- risk_tolerance_score: score from 0 to 1
+- investment_experience_score: score from 0 to 1
+- financial_goal_score: score from 0 to 1
+- reference_segment: synthetic segment label for validation only; exclude from K-Means
+
+network_nodes.csv:
+- node_id: graph vertex ID
+- investor_id: matching investor ID
+- investor_type: synthetic individual/institution category
+
+network_edges.csv:
+- source, target: endpoints of an undirected edge
+- relationship_strength: optional synthetic edge weight
+
+market_daily_returns.csv:
+- date: business date
+- AST001..AST030: synthetic daily decimal asset returns
+
+market_asset_parameters.csv:
+- asset_id: asset key matching return columns
+- sector: synthetic sector
+- annual_expected_return: annual expected return (decimal)
+- annual_volatility: annualized volatility (decimal)
+- initial_price_usd: initial asset price
+- portfolio_weight: portfolio allocation; weights sum to 1

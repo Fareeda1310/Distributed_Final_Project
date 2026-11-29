@@ -1,0 +1,71 @@
+==============================================================================
+Graph Analytics benchmark - Sequential vs Multiprocessing
+==============================================================================
+Python 3.12.3 on Linux x86_64
+CPU cores visible (os.cpu_count): 1   start method: spawn
+Dataset: /home/claude/work/dis_project/Distributed_Final_Project/data/financial_analytics_dataset
+Loaded: 20000 nodes, 100000 undirected edges (100000 accepted of 100000 rows)
+Repeats per configuration: 3 (median reported)
+NOTE: requested up to 4 processes but only 1 core(s) are visible, so no real parallel speedup is possible on this machine.
+
+>>> benchmarking n=5000,edges=all: 5000 nodes, 9948 edges ...
+
+>>> benchmarking n=20000,edges=all: 20000 nodes, 100000 edges ...
+
+RESULTS  (speedup = seq/mp; efficiency = speedup/processes; correct = PASS if outputs match; dask_* = same metrics for Dask on a warm cluster)
+algorithm         | graph             | nodes | edges  | processes | chunk_size | chunks | seq_time_s | mp_time_s | speedup | efficiency | max_abs_diff | correct | iterations
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+degree_centrality | n=5000,edges=all  | 5000  | 9948   | 2         | 2500       | 2      | 5.230e-04  | 0.2155    | 0.0024  | 0.0012     | 0.0000       | PASS    | -         
+degree_centrality | n=5000,edges=all  | 5000  | 9948   | 4         | 1250       | 4      | 5.230e-04  | 0.2960    | 0.0018  | 4.417e-04  | 0.0000       | PASS    | -         
+pagerank          | n=5000,edges=all  | 5000  | 9948   | 2         | 2500       | 2      | 0.0959     | 0.3673    | 0.2610  | 0.1305     | 0.0000       | PASS    | 34        
+pagerank          | n=5000,edges=all  | 5000  | 9948   | 4         | 1250       | 4      | 0.0959     | 0.4665    | 0.2055  | 0.0514     | 0.0000       | PASS    | 34        
+degree_centrality | n=20000,edges=all | 20000 | 100000 | 2         | 10000      | 2      | 0.0034     | 0.2064    | 0.0165  | 0.0082     | 0.0000       | PASS    | -         
+degree_centrality | n=20000,edges=all | 20000 | 100000 | 4         | 5000       | 4      | 0.0034     | 0.3644    | 0.0093  | 0.0023     | 0.0000       | PASS    | -         
+pagerank          | n=20000,edges=all | 20000 | 100000 | 2         | 10000      | 2      | 0.3884     | 0.5048    | 0.7693  | 0.3846     | 0.0000       | PASS    | 16        
+pagerank          | n=20000,edges=all | 20000 | 100000 | 4         | 5000       | 4      | 0.3884     | 0.7346    | 0.5287  | 0.1322     | 0.0000       | PASS    | 16        
+
+Summary: multiprocessing was faster than sequential in 0 of 8 configurations (speedup < 1 means it was SLOWER). Correctness failures: 0.
+
+OVERHEAD BREAKDOWN   [M]=measured  [E]=estimated  [D]=derived  (not 'pure communication time')
+algorithm         | graph             | processes | chunk_size | pool_create_s[M] | pool_shutdown_s[M] | dispatch_wall_s[M] | worker_compute_sum_s[M] | parent_serial_s[M] | task_payload_bytes[M] | first_dispatch_non_compute_s[E] | steady_non_compute_s[E] | pickle_total_s[E] | overhead_vs_ideal_s[D]
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+degree_centrality | n=5000,edges=all  | 2         | 2500       | 0.0099           | 0.0239             | 0.1010             | 1.668e-04               | 5.233e-04          | 78744                 | 0.1010                          | -                       | 0.0015            | 0.2152                
+degree_centrality | n=5000,edges=all  | 4         | 1250       | 0.0287           | 0.0564             | 0.2747             | 2.775e-04               | 6.994e-04          | 78762                 | 0.2746                          | -                       | 0.0014            | 0.2959                
+pagerank          | n=5000,edges=all  | 2         | 2500       | 0.1770           | 0.0286             | 0.1180             | 0.0920                  | 0.0329             | 40106                 | 0.0029                          | 0.0642                  | 0.0016            | 0.3194                
+pagerank          | n=5000,edges=all  | 4         | 1250       | 0.2634           | 0.0717             | 0.1142             | 0.0745                  | 0.0258             | 40106                 | 0.0065                          | 0.0835                  | 0.0029            | 0.4425                
+degree_centrality | n=20000,edges=all | 2         | 10000      | 0.0075           | 0.0284             | 0.1378             | 8.652e-04               | 0.0024             | 677676                | 0.1373                          | -                       | 0.0083            | 0.2047                
+degree_centrality | n=20000,edges=all | 4         | 5000       | 0.0260           | 0.0626             | 0.2746             | 9.636e-04               | 0.0037             | 677690                | 0.2743                          | -                       | 0.0212            | 0.3635                
+pagerank          | n=20000,edges=all | 2         | 10000      | 0.1066           | 0.0274             | 0.2569             | 0.3866                  | 0.0511             | 160115                | 0.0084                          | 0.0332                  | 0.0040            | 0.3107                
+pagerank          | n=20000,edges=all | 4         | 5000       | 0.2768           | 0.0666             | 0.2596             | 0.3517                  | 0.0510             | 160115                | 0.0165                          | 0.0736                  | 0.0105            | 0.6375                
+
+  pool_create_s[M]         Pool() call: launches the workers and sends each its init payload. Under spawn the
+                           payload goes through a pipe; if it exceeds the OS pipe buffer (~64 KB) the write
+                           blocks until that child has booted, so worker boot time (sequential, ~linear in P)
+                           lands here; for small/no payloads it lands in the first dispatch instead.
+  pool_shutdown_s[M]       close()+join()
+  dispatch_wall_s[M]       summed wall time of pool.map calls (compute + communication + waiting)
+  worker_compute_sum_s[M]  summed kernel time measured INSIDE the workers
+  parent_serial_s[M]       parent-side serial work (building tasks, merging, convergence test)
+  first_dispatch_non_compute_s[E]  iteration-1 dispatch minus best-case compute: mostly one-time worker boot wait
+  steady_non_compute_s[E]  same quantity summed over iterations 2..k: pickling, pipe transfer, unpickling,
+                           scheduling, load imbalance (an UPPER bound on per-iteration communication;
+                           '-' for Degree Centrality, which has a single dispatch)
+  pickle_total_s[E]        parent-side pickle.dumps time extrapolated from one sampled payload (a lower bound)
+  overhead_vs_ideal_s[D]   T_mp - T_seq/P : everything that keeps mp from ideal speedup
+
+SERIALIZATION STUDY on 20000 nodes / 100000 edges, P=4 (pickle.dumps only; lower bound on real transfer cost)
+payload                                         | sent                    | bytes[M] | pickle_s[M] | copies(P tasks) | bytes_total[D]
+-------------------------------------------------------------------------------------------------------------------------------------
+init: adjacency dict + degree dict (old design) | once per worker         | 837217   | 0.0121      | 4               | 3348868       
+init: CSR arrays (current design)               | once per worker         | 960129   | 2.359e-04   | 4               | 3840516       
+task: scores dict {node: float} (old design)    | per task, per iteration | 239828   | 6.587e-04   | 4               | 959312        
+task: contrib array('d') (current design)       | per task, per iteration | 160089   | 1.353e-05   | 4               | 640356        
+result: array('d') for 1/P of the nodes         | per task, per iteration | 40080    | 5.479e-06   | 4               | 160320        
+
+PROCESS START-UP COST (create spawn Pool + send graph once per worker + no-op tasks + shutdown)
+processes | pool_lifecycle_median_s[M] | pool_lifecycle_min_s[M]
+----------------------------------------------------------------
+2         | 0.2023                     | 0.1865                 
+4         | 0.3820                     | 0.3270                 
+
+Comparison table written to graph_analytics/benchmarks/results/benchmark_seq_mp_sandbox.csv

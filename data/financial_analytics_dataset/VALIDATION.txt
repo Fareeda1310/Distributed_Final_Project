@@ -1,0 +1,12 @@
+{
+  "investors_rows": 100000,
+  "investor_missing_cells": 0,
+  "investor_duplicate_rows": 0,
+  "graph_nodes": 20000,
+  "graph_edges": 100000,
+  "duplicate_edge_pairs": 0,
+  "market_days": 1000,
+  "market_assets": 30,
+  "market_missing_cells": 0,
+  "portfolio_weights_sum": 1.0
+}
