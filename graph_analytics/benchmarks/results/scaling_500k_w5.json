@@ -1,0 +1,63 @@
+{
+  "system": {
+    "python": "3.13.0",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "machine": "AMD64",
+    "logical_cpus": 16,
+    "kernel": "numpy",
+    "physical_cpus": 8,
+    "ram_total_gb": 7.82,
+    "ram_available_gb": 2.25,
+    "numpy": "2.4.0rc1",
+    "dask": "2026.11.0",
+    "distributed": "2026.11.0"
+  },
+  "args": {
+    "sizes": [
+      500000
+    ],
+    "avg_degree": 10.0,
+    "structure": "random",
+    "seed": 42,
+    "algorithms": [
+      "degree",
+      "pagerank"
+    ],
+    "modes": [
+      "multiprocessing",
+      "dask"
+    ],
+    "workers": [
+      5
+    ],
+    "chunk_sizes": [
+      null
+    ],
+    "repeats": 2,
+    "damping": 0.85,
+    "max_iterations": 100,
+    "tolerance": 1e-06,
+    "dask_memory_limit": "1GB",
+    "output": "graph_analytics/benchmarks/results/scaling_500k_w5",
+    "overwrite": false,
+    "dry_run": false,
+    "force": false,
+    "allow_saturation": false
+  },
+  "started": "2026-11-30T02:34:59.197732",
+  "sizes": [],
+  "dask_clusters": [
+    {
+      "workers": 5,
+      "create_s": 2.507744300000013,
+      "close_s": 0.23867749999999432
+    }
+  ],
+  "skipped_sizes": [
+    {
+      "nodes": 500000,
+      "estimate_gb": 2.421777695417404
+    }
+  ],
+  "finished": "2026-11-30T02:35:02.134305"
+}

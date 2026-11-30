@@ -54,6 +54,23 @@ def require_finite_number(name: str, value: Any) -> float:
     return value
 
 
+def require_graph(graph: Any) -> Any:
+    """
+    Return ``graph`` unchanged if it is a :class:`~graph_analytics.data_loading.GraphData`,
+    otherwise raise ``TypeError`` (message contains "GraphData").
+
+    Every public entry point (sequential, multiprocessing and Dask, for both algorithms)
+    calls this FIRST, so a wrong object (``None``, a dict, a networkx graph, ...) fails
+    immediately with a clear message instead of an ``AttributeError`` deep inside a worker.
+    ``GraphData`` is imported lazily to keep this helper module free of import cycles.
+    """
+    from .data_loading import GraphData
+
+    if not isinstance(graph, GraphData):
+        raise TypeError(f"graph must be a GraphData instance, got {type(graph).__name__}")
+    return graph
+
+
 def validate_parallel_params(num_processes: Any, chunk_size: Any) -> Tuple[int, Optional[int]]:
     """``num_processes``: positive int. ``chunk_size``: positive int or None."""
     num_processes = require_positive_int("num_processes", num_processes)

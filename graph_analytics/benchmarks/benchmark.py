@@ -52,7 +52,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .. import _parallel_utils as pu
-from ..data_loading import GraphData, build_graph_from_edges, load_graph
+from ..data_loading import GraphData, build_graph_from_edges, load_graph  # noqa: F401
+from ..graph_builder import edge_list, induced_subgraph, subsample_edges  # noqa: F401
 from ..degree_centrality import degree_centrality_multiprocessing, degree_centrality_sequential
 from ..dask_analytics import degree_centrality_dask, load_infrastructure, pagerank_dask
 from ..pagerank import (
@@ -72,30 +73,7 @@ PR_TOLERANCE = 1e-9
 # Graph variants
 # --------------------------------------------------------------------------- #
 
-def edge_list(graph: GraphData) -> List[Tuple[Any, Any, float]]:
-    """Unique undirected edges as (u, v, weight) in deterministic order."""
-    index = {n: i for i, n in enumerate(graph.node_ids)}
-    return [(u, v, graph.edge_weights[frozenset((u, v))])
-            for u in graph.node_ids for v in graph.adjacency[u] if index[u] < index[v]]
-
-
-def induced_subgraph(graph: GraphData, num_nodes: int) -> GraphData:
-    """First ``num_nodes`` nodes (nodes-file order) and the edges among them."""
-    if num_nodes >= graph.num_nodes:
-        return graph
-    keep = graph.node_ids[:num_nodes]
-    kept = set(keep)
-    return build_graph_from_edges(keep, [e for e in edge_list(graph) if e[0] in kept and e[1] in kept])
-
-
-def subsample_edges(graph: GraphData, fraction: float, seed: int = 42) -> GraphData:
-    """Keep a seeded random ``fraction`` of the edges (all nodes kept)."""
-    if fraction >= 1.0:
-        return graph
-    import random
-    edges = edge_list(graph)
-    chosen = random.Random(seed).sample(edges, int(round(len(edges) * fraction)))
-    return build_graph_from_edges(graph.node_ids, chosen)
+# edge_list / induced_subgraph / subsample_edges live in graph_builder (single implementation).
 
 
 # --------------------------------------------------------------------------- #
