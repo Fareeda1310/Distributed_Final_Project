@@ -60,9 +60,9 @@ Advanced topics studied across the engines: dynamic vs static task scheduling, l
 
 - [x] Distributed infrastructure (`distributed_infrastructure/`)
 - [x] Graph analytics: degree centrality and PageRank (`graph_analytics/`)
+- [x] Graph traversal: BFS and shortest path (`graph_analytics/traversal.py`, `graph_analytics/graph_builder.py`)
 - [x] Monte Carlo engine (`monte_carlo/`)
 - [ ] K-Means engine
-- [ ] Graph traversal: BFS and shortest path
 - [ ] Performance and optimization package (Member 6)
 - [ ] Fault tolerance and experiment manager (Member 7)
 - [ ] Graphical user interface
@@ -79,8 +79,10 @@ Distributed_Final_Project/
 │   ├── task_scheduler.py          dynamic / static submission, retry
 │   ├── aggregation.py             partial-result aggregation
 │   └── utils.py                   Timer, system info, speedup, efficiency
-├── graph_analytics/               Degree centrality + PageRank (Member 3)
-│   ├── tests/                     synthetic, real-dataset and Dask tests
+├── graph_analytics/               Graph processing: BFS/Shortest Path (Member 2) + Degree centrality/PageRank (Member 3)
+│   ├── graph_builder.py           random & synthetic graph generators (`generate_graph`, `generate_synthetic_graph`)
+│   ├── traversal.py               BFS and shortest path in 3 modes (Member 2)
+│   ├── tests/                     synthetic, real-dataset, Dask and traversal tests (`test_traversal.py`)
 │   └── benchmarks/                benchmark script and saved results
 ├── monte_carlo/                   Monte Carlo engine (Member 4)
 │   ├── engine.py                  sequential / multiprocessing / distributed runners
@@ -131,7 +133,8 @@ pip install -r requirements.txt
 
 ```bash
 python -m pytest -v                                   # all tests
-python -m pytest graph_analytics -v                   # graph analytics only
+python -m pytest graph_analytics -v                   # graph analytics & traversal
+python -m pytest graph_analytics/tests/test_traversal.py -v  # graph traversal (BFS & shortest path)
 python test_monte_carlo.py                            # Monte Carlo tests (~1 min)
 python test_monte_carlo.py --full                     # include the 10M-simulation comparison
 ```
@@ -166,6 +169,29 @@ if __name__ == "__main__":
     )
     result = run_simulation(market, cfg)
     print(result["statistics"])
+```
+
+### Minimal usage example (Graph Traversal — BFS & Shortest Path)
+
+```python
+from graph_analytics import (
+    generate_graph,
+    bfs_sequential,
+    bfs_multiprocessing,
+    bfs_dask,
+    shortest_path_dask,
+)
+
+if __name__ == "__main__":
+    graph = generate_graph(num_nodes=500, density=0.2, seed=42)
+    sources = list(range(1, 51))
+    pairs = [(1, 100), (2, 250), (10, 400)]
+
+    r_seq = bfs_sequential(graph, sources)
+    r_mp = bfs_multiprocessing(graph, sources, num_processes=2)
+    r_dask = bfs_dask(graph, sources, n_workers=2)
+    sp_dask = shortest_path_dask(graph, pairs, n_workers=2)
+    print(r_seq.visited_counts[1], sp_dask.distances)
 ```
 
 ## Shared Infrastructure API

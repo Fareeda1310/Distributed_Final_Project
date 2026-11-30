@@ -621,3 +621,55 @@ free RAM). Headline (PageRank, 1M nodes, after shared memory): multiprocessing s
 3 / 4 / 5 workers; Dask speedup_exec 1.22 to 1.35 but speedup_total 0.77 to 0.82 (cluster start-up about 1.9 s).
 Degree Centrality: parallel slower in all measured cases. Details, charts and limitations:
 `graph_analytics/benchmarks/results/BENCHMARK_REPORT.md` (charts in `results/charts/`).
+
+---
+
+## 21. Graph Traversal Engine — Member 2 (BFS & Shortest Path)
+
+Implemented in `graph_analytics/traversal.py` and `graph_analytics/graph_builder.py` (`generate_graph`), integrated into `graph_analytics/__init__.py` and compatible with `performance.adapters.record_from_graph_result`.
+
+| Operation | Sequential | Multiprocessing | Dask |
+|---|---|---|---|
+| BFS (multi-source) | `bfs_sequential` | `bfs_multiprocessing` | `bfs_dask` |
+| Shortest Path (multi-pair) | `shortest_path_sequential` | `shortest_path_multiprocessing` | `shortest_path_dask` |
+
+* **Graph generator (`generate_graph`)**: builds reproducible seeded undirected `GraphData` instances for configurable `num_nodes` and `density` in `[0.0, 1.0]`.
+* **Parallel & distributed decomposition**: splits `sources` / `pairs` into chunks using `make_ranges` / `chunk_ranges`. In `multiprocessing`, the graph is sent once per worker via `_init_worker`; in Dask, the graph is scattered once via `client.scatter(..., broadcast=True)` and tasks run on Member 5's `distributed_infrastructure` (`submit_task` / `gather_results`).
+* **Result objects**: `BFSResult` and `ShortestPathResult` expose `mode`, `num_processes`, `execution_time_seconds`, `chunk_size`, and `num_chunks` for `performance.record_from_graph_result`.
+* **Tests**: `python -m pytest graph_analytics/tests/test_traversal.py -v` (8 tests verifying graph generation, deterministic single-source/pair paths, 3-mode equivalence, and performance adapter integration).
+
+### Measured Benchmark Results (BFS & Shortest Path)
+
+Measured on Windows (Python 3.14), `seed=42`, 2 workers (`multiprocessing` creates/closes its `spawn` pool per call; Dask reuses one pre-started `LocalCluster` via `create_cluster(n_workers=2)`), using `performance.profile_call` and `performance.analysis.build_comparison`.
+
+#### BFS (100 source nodes)
+
+| Graph (`nodes_density`) | Mode | Workers | Time (s) | Speedup | Efficiency | Peak RAM (MB) | 3-way match |
+|---|---|---:|---:|---:|---:|---:|---|
+| `500_d0.05` | sequential | 1 | 0.088759 | 1.000 | 1.000 | 251.01 | Yes |
+| `500_d0.05` | multiprocessing | 2 | 0.630773 | 0.141 | 0.070 | 292.66 | Yes |
+| `500_d0.05` | distributed (Dask) | 2 | 0.191032 | 0.465 | 0.232 | 264.93 | Yes |
+| `500_d0.2` | sequential | 1 | 0.400538 | 1.000 | 1.000 | 275.16 | Yes |
+| `500_d0.2` | multiprocessing | 2 | 0.849422 | 0.472 | 0.236 | 334.45 | Yes |
+| `500_d0.2` | distributed (Dask) | 2 | 0.257671 | 1.554 | 0.777 | 293.39 | Yes |
+| `2000_d0.02` | sequential | 1 | 0.804286 | 1.000 | 1.000 | 293.70 | Yes |
+| `2000_d0.02` | multiprocessing | 2 | 1.042145 | 0.772 | 0.386 | 372.53 | Yes |
+| `2000_d0.02` | distributed (Dask) | 2 | 0.520686 | 1.545 | 0.772 | 344.06 | Yes |
+
+#### Shortest Path (200 random `(source, target)` pairs)
+
+| Graph (`nodes_density`) | Mode | Workers | Time (s) | Speedup | Efficiency | Peak RAM (MB) | 3-way match |
+|---|---|---:|---:|---:|---:|---:|---|
+| `500_d0.05` | sequential | 1 | 0.001294 | 1.000 | 1.000 | 249.90 | Yes |
+| `500_d0.05` | multiprocessing | 2 | 0.884585 | 0.001 | 0.001 | 309.87 | Yes |
+| `500_d0.05` | distributed (Dask) | 2 | 0.102968 | 0.013 | 0.006 | 258.18 | Yes |
+| `500_d0.2` | sequential | 1 | 0.002094 | 1.000 | 1.000 | 266.45 | Yes |
+| `500_d0.2` | multiprocessing | 2 | 0.892467 | 0.002 | 0.001 | 344.72 | Yes |
+| `500_d0.2` | distributed (Dask) | 2 | 0.130873 | 0.016 | 0.008 | 281.34 | Yes |
+| `2000_d0.02` | sequential | 1 | 0.001229 | 1.000 | 1.000 | 281.06 | Yes |
+| `2000_d0.02` | multiprocessing | 2 | 0.986812 | 0.001 | 0.001 | 358.46 | Yes |
+| `2000_d0.02` | distributed (Dask) | 2 | 0.132470 | 0.009 | 0.005 | 306.95 | Yes |
+
+* **Key observations**:
+  * In **BFS**, small sparse runs (`500_d0.05`, 0.089 s sequential) are dominated by worker/communication overhead, whereas denser (`500_d0.2`) and larger (`2000_d0.02`) graphs achieve ~**1.55x speedup** (~77% efficiency) on 2 pre-warmed Dask workers; `multiprocessing` still pays per-call `spawn` pool startup (~0.5–0.8 s) on these sizes.
+  * In **Shortest Path**, early termination on reaching `target` makes 200 pairs finish in 1–2 ms sequentially, so parallel dispatch/pickling overhead dominates at this pair count while confirming 100% result equivalence across all three modes.
