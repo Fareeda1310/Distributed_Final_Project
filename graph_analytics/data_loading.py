@@ -33,6 +33,10 @@ Invalid relationship_strength edge is KEPT (baseline algorithms ignore weights),
  (empty, non-numeric, nan/inf) weight stored as ``nan``, warning recorded
 Node row without node_id      row rejected + recorded
 Duplicate node_id             first kept, later ones rejected + recorded
+Invalid node id (in-memory)   None / NaN / empty / bool ids are rejected + recorded (never turned into "None")
+Malformed CSV row             too many / too few fields: row kept if its required values parse,
+                              but recorded in ``rows_malformed`` (nothing is ignored silently)
+Malformed in-memory edge      not a (source, target[, weight]) sequence: rejected + recorded
 ============================  ===============================================
 
 With ``strict=True`` every one of the "rejected/recorded" situations raises
@@ -48,7 +52,7 @@ import math
 import os
 from array import array
 from dataclasses import dataclass, field
-from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
 NodeId = Any  # numeric-looking ids are normalised to int, others stay str
 
@@ -84,11 +88,14 @@ class GraphLoadReport:
     edges_weight_parse_warnings: List[Dict[str, Any]] = field(default_factory=list)
 
     isolated_node_count: int = 0
+    # Rows with too many / too few fields. They are KEPT when their required values parse, but listed here.
+    rows_malformed: List[Dict[str, Any]] = field(default_factory=list)
 
     @property
     def has_issues(self) -> bool:
         return bool(
             self.nodes_rejected
+            or self.rows_malformed
             or self.edges_rejected_missing_columns
             or self.edges_rejected_unknown_node
             or self.edges_rejected_self_loop
@@ -108,6 +115,7 @@ class GraphLoadReport:
             f"  - rejected (self-loop)             : {len(self.edges_rejected_self_loop)}",
             f"  - rejected (duplicate edge)        : {len(self.edges_rejected_duplicate)}",
             f"  - invalid relationship_strength    : {len(self.edges_weight_parse_warnings)} (edge kept)",
+            f"Malformed rows (extra/missing fields, kept): {len(self.rows_malformed)}",
             f"Isolated nodes (degree 0) : {self.isolated_node_count}",
         ])
 
@@ -151,6 +159,9 @@ class GraphData:
     adjacency: Dict[NodeId, List[NodeId]]
     edge_weights: Dict[FrozenSet[NodeId], float]  # relationship_strength (nan if invalid)
     is_directed: bool = False
+    # Set only by ``graph_builder`` for large synthetic graphs that skip the per-edge weight map
+    # (a frozenset key + float per edge costs ~250 bytes/edge). ``None`` -> ``len(edge_weights)``.
+    stored_edge_count: Optional[int] = None
 
     @property
     def num_nodes(self) -> int:
@@ -159,6 +170,8 @@ class GraphData:
     @property
     def num_edges(self) -> int:
         """Number of unique undirected edges (NOT adjacency-list entries)."""
+        if self.stored_edge_count is not None:
+            return self.stored_edge_count
         return len(self.edge_weights)
 
     def has_node(self, node: NodeId) -> bool:
@@ -178,8 +191,22 @@ class GraphData:
         except KeyError:
             raise KeyError(f"Unknown node id: {node!r}") from None
 
-    def to_csr(self) -> CSRGraph:
-        """Build the compact index-based view (O(N + E)); see :class:`CSRGraph`."""
+    def to_csr(self, use_numpy: Optional[bool] = None) -> CSRGraph:
+        """
+        Build the compact index-based view (O(N + E)); see :class:`CSRGraph`.
+
+        ``use_numpy=None`` (default) uses the vectorised builder when NumPy is installed and every
+        node id is a plain ``int``; otherwise (string ids, no NumPy, ``use_numpy=False``) the
+        pure-Python builder runs. Both produce identical arrays; the vectorised one is several times
+        faster on large graphs (the dict lookup per adjacency entry dominated PageRank set-up).
+        """
+        if use_numpy is not False:
+            csr = self._to_csr_numpy()
+            if csr is not None:
+                return csr
+        return self._to_csr_python()
+
+    def _to_csr_python(self) -> CSRGraph:
         index = {node: i for i, node in enumerate(self.node_ids)}
         offsets = array("q", [0])
         neighbors = array("i")
@@ -190,6 +217,41 @@ class GraphData:
             total += len(nbrs)
             offsets.append(total)
         return CSRGraph(node_ids=list(self.node_ids), offsets=offsets, neighbors=neighbors)
+
+    def _to_csr_numpy(self) -> Optional[CSRGraph]:
+        """Vectorised builder, or ``None`` when it does not apply (the caller then uses the Python one)."""
+        try:
+            import numpy as np
+        except ImportError:
+            return None
+        from itertools import chain
+        nodes, adj = self.node_ids, self.adjacency
+        n = len(nodes)
+        if n == 0 or any(type(x) is not int for x in nodes):
+            return None
+        try:
+            ids = np.array(nodes, dtype=np.int64)
+            lists = list(map(adj.__getitem__, nodes))
+            lengths = np.fromiter(map(len, lists), dtype=np.int64, count=n)
+            offsets = np.concatenate(([0], np.cumsum(lengths)))
+            flat = np.fromiter(chain.from_iterable(lists), dtype=np.int64, count=int(offsets[-1]))
+        except (OverflowError, KeyError, TypeError, ValueError):
+            return None   # the Python builder reproduces the same error / handles the odd input
+        if np.array_equal(ids, np.arange(n, dtype=np.int64)):
+            index = flat                                    # ids are 0..n-1 in order: id == index
+        else:
+            order = np.argsort(ids, kind="stable")
+            sorted_ids = ids[order]
+            if n > 1 and bool((sorted_ids[1:] == sorted_ids[:-1]).any()):
+                return None                                 # duplicate node ids (malformed graph)
+            pos = np.minimum(np.searchsorted(sorted_ids, flat), n - 1)
+            if flat.size and not bool((sorted_ids[pos] == flat).all()):
+                return None                                 # neighbour that is not a node -> KeyError path
+            index = order[pos]
+        off_arr, nbr_arr = array("q"), array("i")
+        off_arr.frombytes(offsets.astype(np.int64).tobytes())
+        nbr_arr.frombytes(index.astype(np.intc).tobytes())
+        return CSRGraph(node_ids=list(nodes), offsets=off_arr, neighbors=nbr_arr)
 
 
 # --------------------------------------------------------------------------- #
@@ -207,6 +269,15 @@ def _coerce_id(raw: Any) -> NodeId:
         return int(s)
     except ValueError:
         return s
+
+
+def _invalid_id(raw: Any) -> bool:
+    """None, NaN, bool and empty/blank-string ids can never name a node (``True == 1`` would even collide)."""
+    if raw is None or isinstance(raw, bool):
+        return True
+    if isinstance(raw, float) and math.isnan(raw):
+        return True
+    return isinstance(raw, str) and raw.strip() == ""
 
 
 def _parse_weight(raw: Any) -> Tuple[float, bool]:
@@ -292,6 +363,8 @@ def _finish(node_ids: List[NodeId], node_attributes: Dict[NodeId, Dict[str, Any]
 # --------------------------------------------------------------------------- #
 
 def _open_csv(path: str, required: Iterable[str], label: str):
+    if not isinstance(path, (str, bytes, os.PathLike)):
+        raise TypeError(f"{label}: path must be a str or os.PathLike, got {path!r} ({type(path).__name__})")
     if not os.path.isfile(path):
         raise FileNotFoundError(
             f"{label} not found: {path!r}. Place the shared dataset in "
@@ -312,6 +385,24 @@ def _open_csv(path: str, required: Iterable[str], label: str):
     return f, reader
 
 
+def _malformed_reason(row: Dict[Any, Any]) -> Optional[str]:
+    """``csv.DictReader`` stores surplus fields under the key ``None`` and fills missing ones with ``None``."""
+    if None in row:
+        return "row has more fields than the header"
+    if any(v is None for v in row.values()):
+        return "row has fewer fields than the header"
+    return None
+
+
+def _check_malformed(row, row_index: int, line: int, report: GraphLoadReport, strict: bool, where: str) -> None:
+    reason = _malformed_reason(row)
+    if reason is None:
+        return
+    if strict:
+        raise GraphDataError(f"{where}, line {line}: {reason} (strict mode). Row: {row}")
+    report.rows_malformed.append({"file": where, "row_index": row_index, "line": line, "reason": reason, "row": row})
+
+
 def _load_nodes(nodes_path: str, report: GraphLoadReport, strict: bool):
     node_ids: List[NodeId] = []
     node_attributes: Dict[NodeId, Dict[str, Any]] = {}
@@ -320,6 +411,7 @@ def _load_nodes(nodes_path: str, report: GraphLoadReport, strict: bool):
     with f:
         for row_index, row in enumerate(reader):
             report.nodes_total_rows += 1
+            _check_malformed(row, row_index, reader.line_num, report, strict, "network_nodes.csv")
             raw_id = row.get("node_id")
             reason = None
             if raw_id is None or raw_id.strip() == "":
@@ -362,6 +454,7 @@ def load_graph(nodes_path: str, edges_path: str, strict: bool = False) -> Tuple[
     with f:
         for row_index, row in enumerate(reader):
             report.edges_total_rows += 1
+            _check_malformed(row, row_index, reader.line_num, report, strict, "network_edges.csv")
             raw_s, raw_t = row.get("source"), row.get("target")
             if raw_s is None or raw_t is None or raw_s.strip() == "" or raw_t.strip() == "":
                 builder._reject(report.edges_rejected_missing_columns, row_index,
@@ -387,10 +480,19 @@ def build_graph_from_edges(
     """
     if report is None:
         report = GraphLoadReport()
+    for label, value in (("node_ids", node_ids), ("edges", edges)):
+        if isinstance(value, (str, bytes)) or not isinstance(value, Iterable):
+            raise TypeError(f"{label} must be an iterable of {'node ids' if label == 'node_ids' else 'edges'}, "
+                            f"got {value!r} ({type(value).__name__})")
     node_ids = list(node_ids)
     clean_ids: List[NodeId] = []
     seen = set()
     for i, nid in enumerate(node_ids):
+        if _invalid_id(nid):
+            if strict:
+                raise GraphDataError(f"node list entry #{i}: invalid node id {nid!r} (strict mode)")
+            report.nodes_rejected.append({"row_index": i, "line": None, "reason": "invalid node id", "row": nid})
+            continue
         nid = _coerce_id(nid)
         if nid in seen:
             if strict:
@@ -405,7 +507,16 @@ def build_graph_from_edges(
     builder = _EdgeBuilder(clean_ids, report, strict, where="edge list")
     for i, edge in enumerate(edges):
         report.edges_total_rows += 1
-        source, target, weight = edge
-        builder.add(_coerce_id(source), _coerce_id(target), weight, i)
+        if isinstance(edge, (str, bytes)) or not isinstance(edge, Sequence) or len(edge) not in (2, 3):
+            builder._reject(report.edges_rejected_missing_columns, i,
+                            "edge must be a (source, target) or (source, target, weight) sequence", edge, None)
+            continue
+        source, target = edge[0], edge[1]
+        weight = edge[2] if len(edge) == 3 else None
+        if _invalid_id(source) or _invalid_id(target):
+            builder._reject(report.edges_rejected_missing_columns, i, "missing/invalid source or target id",
+                            edge, None)
+            continue
+        builder.add(_coerce_id(source), _coerce_id(target), weight, i, row=edge)
 
     return _finish(clean_ids, {nid: {} for nid in clean_ids}, builder, report)

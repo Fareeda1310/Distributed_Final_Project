@@ -1,0 +1,65 @@
+{
+  "system": {
+    "python": "3.13.0",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "machine": "AMD64",
+    "logical_cpus": 16,
+    "kernel": "numpy",
+    "physical_cpus": 8,
+    "ram_total_gb": 7.82,
+    "ram_available_gb": 1.0,
+    "numpy": "2.4.0rc1",
+    "dask": "2026.11.0",
+    "distributed": "2026.11.0"
+  },
+  "args": {
+    "sizes": [
+      20000
+    ],
+    "avg_degree": 10.0,
+    "structure": "random",
+    "seed": 42,
+    "algorithms": [
+      "degree",
+      "pagerank"
+    ],
+    "modes": [
+      "multiprocessing",
+      "dask"
+    ],
+    "workers": [
+      4
+    ],
+    "chunk_sizes": [
+      null
+    ],
+    "repeats": 3,
+    "damping": 0.85,
+    "max_iterations": 100,
+    "tolerance": 1e-06,
+    "dask_memory_limit": "1GB",
+    "output": "graph_analytics/benchmarks/results/scaling_20k_r3_force",
+    "overwrite": false,
+    "dry_run": false,
+    "force": true,
+    "allow_saturation": false
+  },
+  "started": "2026-11-30T03:19:14.914383",
+  "sizes": [
+    {
+      "nodes": 20000,
+      "edges": 100000,
+      "graph_gen_s": 0.08271250000052532,
+      "fingerprint": "07a1612d5259e2edc6f98f130be57b29996b1fee81e91fe68b719e2e2b263cec"
+    }
+  ],
+  "dask_clusters": [
+    {
+      "workers": 4,
+      "create_s": 1.9347628999994413,
+      "close_s": 0.22034079999957612
+    }
+  ],
+  "skipped_sizes": [],
+  "finished": "2026-11-30T03:19:25.756730"
+}

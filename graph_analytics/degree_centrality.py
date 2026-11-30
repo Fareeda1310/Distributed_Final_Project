@@ -44,6 +44,7 @@ from ._parallel_utils import (
     make_ranges,
     managed_pool,
     pickle_cost,
+    require_graph,
     validate_parallel_params,
 )
 from .data_loading import GraphData, NodeId
@@ -84,6 +85,7 @@ def _centrality_from_degrees(degree: Dict[NodeId, int], n: int) -> Dict[NodeId, 
 
 def degree_centrality_sequential(graph: GraphData) -> DegreeCentralityResult:
     """Degree centrality for every node, in a single process."""
+    require_graph(graph)
     start = time.perf_counter()
     n = graph.num_nodes
     degree = {node: len(graph.adjacency[node]) for node in graph.node_ids}
@@ -127,6 +129,7 @@ def degree_centrality_multiprocessing(
     Invalid parameters raise ``TypeError``/``ValueError`` (never silently
     corrected). Call from inside ``if __name__ == "__main__":`` on Windows.
     """
+    require_graph(graph)
     num_processes, chunk_size = validate_parallel_params(num_processes, chunk_size)
     start = time.perf_counter()
 

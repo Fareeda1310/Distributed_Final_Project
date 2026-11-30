@@ -69,9 +69,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
-from ._parallel_utils import pickle_cost, require_positive_int
+from ._parallel_utils import pickle_cost, require_graph, require_positive_int
 from .data_loading import GraphData
 from .degree_centrality import DegreeCentralityResult, _centrality_from_degrees
+from . import pagerank as _pr
 from .pagerank import (
     PageRankResult,
     _empty_result,
@@ -79,6 +80,7 @@ from .pagerank import (
     _rank_range,
     _setup,
     _validate_pagerank_params,
+    shared_rank_task,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -186,6 +188,7 @@ def degree_centrality_dask(
 
     ``result.num_processes`` is the number of Dask workers used.
     """
+    require_graph(graph)
     _validate_dask_params(n_workers, chunk_size)
     n = graph.num_nodes
     if n == 0:  # nothing to distribute: no cluster needed
@@ -261,6 +264,127 @@ def _pagerank_chunk_task(offsets, neighbors, contrib, start, end, base, damping)
     return start, out, time.perf_counter() - t
 
 
+def _client_is_local(client) -> bool:
+    """True when the scheduler (and therefore the LocalCluster workers) run on this machine."""
+    try:
+        address = str(client.scheduler.address)
+    except Exception:
+        return False
+    return address.startswith("inproc://") or any(h in address for h in ("127.0.0.1", "localhost", "[::1]"))
+
+
+def _pagerank_dask_shared(infra, active, workers, graph, damping, max_iterations, tolerance,
+                          chunk_size, measure_overhead, measured, start) -> PageRankResult:
+    """
+    Dask PageRank over shared memory (LocalCluster only): the graph is copied once into named shared
+    blocks, every task carries just ``(token, n, nnz, start, end, base, damping)`` and writes its slice
+    of the result in place, so no graph / contribution vector / score chunk is serialised by Dask.
+    Same kernel arithmetic as the other modes -> identical scores.
+    """
+    from ._shared import SharedGraphBuffers
+    np = _pr._np
+    n = graph.num_nodes
+    ranges = _chunk_ranges(infra, n, workers, chunk_size)
+    iterations_run, converged, final_diff = 0, False, float("inf")
+    prep = dispatch = merge = compute_sum = 0.0
+    first_dispatch = first_non_compute = steady_non_compute = 0.0
+    last_task = last_result = None
+    buf = None
+    contrib = out = None
+    try:
+        t = time.perf_counter()
+        csr, inv_degree, dangling = _setup(graph)
+        measured["csr_build_seconds"] = time.perf_counter() - t
+
+        t = time.perf_counter()
+        buf = SharedGraphBuffers(csr.offsets, csr.neighbors, n)
+        measured["scatter_graph_seconds"] = time.perf_counter() - t   # = copy into shared memory
+        measured["shared_memory_bytes"] = float(buf.total_bytes)
+        contrib, out = buf.views["contrib"], buf.views["out"]
+        inv = np.frombuffer(inv_degree, dtype=np.float64)
+        dang = np.frombuffer(dangling, dtype=np.int64)
+        cur = np.full(n, 1.0 / n)
+
+        for iteration in range(1, max_iterations + 1):
+            t0 = time.perf_counter()
+            dangling_mass = float(cur[dang].sum()) if len(dang) else 0.0
+            base = (1.0 - damping) / n + damping * dangling_mass / n
+            np.multiply(cur, inv, out=contrib)
+            tasks = [(buf.token, n, buf.nnz, s, e, base, damping) for s, e in ranges]
+            t1 = time.perf_counter()
+
+            futures = [infra.submit_task(active, shared_rank_task, task) for task in tasks]
+            # Barrier: returns only when EVERY chunk of this iteration is done.
+            results = infra.gather_results(active, futures)
+            t2 = time.perf_counter()
+            del futures
+
+            if [r[0] for r in results] != [s for s, _ in ranges]:
+                raise RuntimeError("Dask returned chunks out of order")
+            final_diff = float(np.abs(out - cur).sum())
+            np.copyto(cur, out)
+            t3 = time.perf_counter()
+
+            task_times = [r[1] for r in results]
+            critical = max(max(task_times), sum(task_times) / workers)
+            prep += t1 - t0
+            dispatch += t2 - t1
+            merge += t3 - t2
+            compute_sum += sum(task_times)
+            non_compute = max(0.0, (t2 - t1) - critical)
+            if iteration == 1:
+                first_dispatch, first_non_compute = t2 - t1, non_compute
+            else:
+                steady_non_compute += non_compute
+            last_task, last_result = tasks[0], results[0]
+
+            iterations_run = iteration
+            if final_diff < tolerance:
+                converged = True
+                break
+
+        result_scores = dict(zip(csr.node_ids, cur.tolist()))
+        elapsed = time.perf_counter() - start
+    finally:
+        contrib = out = None
+        if buf is not None:
+            buf.close()
+
+    measured.update({
+        "parent_prep_seconds": prep,
+        "scatter_contrib_seconds": 0.0,   # nothing is scattered: the vector is written in place
+        "dispatch_wall_seconds": dispatch,
+        "first_dispatch_wall_seconds": first_dispatch,
+        "merge_seconds": merge,
+        "worker_compute_seconds_sum": compute_sum,
+        "uses_shared_memory": 1.0,
+    })
+    overhead: Dict[str, Dict[str, float]] = {
+        "measured": measured,
+        "estimated": {
+            "first_dispatch_non_compute_seconds": first_non_compute,
+            "steady_state_non_compute_seconds": steady_non_compute,
+        },
+    }
+    if measure_overhead:  # outside the timed region
+        task_size, task_secs = pickle_cost(last_task, repeats=1)
+        res_size, res_secs = pickle_cost(last_result, repeats=1)
+        measured.update({
+            # bytes placed in shared memory (written once / per iteration) - NOT serialised by Dask
+            "init_payload_bytes": float(buf.total_bytes if buf is not None else 0), "init_pickle_seconds": 0.0,
+            "contrib_payload_bytes": float(8 * n), "contrib_pickle_seconds": 0.0,
+            "task_payload_bytes": task_size, "task_pickle_seconds": task_secs,
+            "result_payload_bytes": res_size, "result_pickle_seconds": res_secs,
+        })
+
+    return PageRankResult(
+        scores=result_scores, num_nodes=n, damping=damping, max_iterations=max_iterations,
+        tolerance=tolerance, iterations_run=iterations_run, converged=converged,
+        final_diff=final_diff, mode="dask", num_processes=workers, execution_time_seconds=elapsed,
+        chunk_size=ranges[0][1] - ranges[0][0], num_chunks=len(ranges), overhead=overhead,
+    )
+
+
 def pagerank_dask(
     graph: GraphData,
     damping: float = 0.85,
@@ -270,6 +394,7 @@ def pagerank_dask(
     n_workers: int = 2,
     chunk_size: Optional[int] = None,
     measure_overhead: bool = False,
+    use_shared_memory: Optional[bool] = None,
 ) -> PageRankResult:
     """
     Standard PageRank computed with Dask (same scores / iteration count as the
@@ -277,9 +402,15 @@ def pagerank_dask(
 
     ``client`` / ``n_workers`` / ``chunk_size`` / ``measure_overhead`` as in
     :func:`degree_centrality_dask`. ``result.num_processes`` is the number of workers.
+
+    ``use_shared_memory``: ``None`` (default) -> on a LOCAL cluster with the NumPy kernel the graph
+    and score vectors are shared through ``multiprocessing.shared_memory`` instead of being serialised
+    through the Dask scheduler (far less overhead, identical scores). ``False`` forces the original
+    scatter design (required for a remote cluster); ``True`` forces shared memory.
     """
     import numpy as np
 
+    require_graph(graph)
     damping, max_iterations, tolerance = _validate_pagerank_params(damping, max_iterations, tolerance)
     _validate_dask_params(n_workers, chunk_size)
     n = graph.num_nodes
@@ -291,6 +422,16 @@ def pagerank_dask(
     with _client_scope(infra, client, n_workers, measured) as active:
         workers = _count_workers(infra, active)
         start = time.perf_counter()
+
+        from ._shared import shared_memory_available
+        use_shm = use_shared_memory
+        if use_shm is None:
+            use_shm = _pr._np is not None and _client_is_local(active) and shared_memory_available()
+        if use_shm:
+            if _pr._np is None:
+                raise ImportError("use_shared_memory=True needs the NumPy kernel")
+            return _pagerank_dask_shared(infra, active, workers, graph, damping, max_iterations, tolerance,
+                                         chunk_size, measure_overhead, measured, start)
 
         csr, inv_degree, dangling = _setup(graph)
         ranges = _chunk_ranges(infra, n, workers, chunk_size)

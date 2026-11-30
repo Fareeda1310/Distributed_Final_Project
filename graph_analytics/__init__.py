@@ -14,6 +14,7 @@ Public API
 ----------
 - load_graph(nodes_path, edges_path, strict=False) -> (GraphData, GraphLoadReport)
 - build_graph_from_edges(node_ids, edges, strict=False, report=None) -> GraphData
+- generate_synthetic_graph(num_nodes, ...) -> GraphData   (reproducible, seeded; see graph_builder)
 - degree_centrality_sequential(graph)
 - degree_centrality_multiprocessing(graph, num_processes, chunk_size)
 - pagerank_sequential(graph, damping, max_iterations, tolerance)
@@ -30,6 +31,7 @@ from .data_loading import (
     build_graph_from_edges,
     load_graph,
 )
+from .graph_builder import generate_synthetic_graph
 from .degree_centrality import (
     DegreeCentralityResult,
     degree_centrality_multiprocessing,
@@ -47,6 +49,7 @@ __all__ = [
     "GraphLoadReport",
     "build_graph_from_edges",
     "load_graph",
+    "generate_synthetic_graph",
     "DegreeCentralityResult",
     "degree_centrality_sequential",
     "degree_centrality_multiprocessing",

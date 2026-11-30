@@ -26,26 +26,34 @@ small API that the GUI / orchestration layer can call.
 ```
 Your_Project/
 ├── graph_analytics/
-│   ├── __init__.py            public API
-│   ├── data_loading.py        CSV loading, validation, GraphData (adjacency lists), CSR view
+│   ├── __init__.py            public API (incl. generate_synthetic_graph)
+│   ├── data_loading.py        CANONICAL loader: CSV loading, validation, GraphData (adjacency lists), CSR view
+│   ├── data_loader.py         deprecated alias: re-exports data_loading (no logic of its own)
+│   ├── graph_builder.py       synthetic/in-memory graph builders, generate_synthetic_graph, graph_fingerprint
 │   ├── degree_centrality.py   sequential + multiprocessing
 │   ├── pagerank.py            sequential + multiprocessing
 │   ├── dask_analytics.py      Dask mode: degree_centrality_dask, pagerank_dask (uses Member 5's package)
-│   ├── _parallel_utils.py     parameter validation, chunking, pool lifecycle, pickle timing
+│   ├── _parallel_utils.py     CANONICAL helpers: require_graph, parameter validation, make_ranges, pool lifecycle, pickle timing
+│   ├── parallel.py            compatibility shim: re-exports _parallel_utils (+ list-based make_chunks)
 │   ├── tests/
-│   │   ├── test_synthetic.py      deterministic synthetic tests (no dataset needed)
+│   │   ├── test_degree.py         Degree Centrality: formulas, edge cases, invalid input, 3-mode equivalence
+│   │   ├── test_pagerank.py       PageRank: correctness, convergence, dangling nodes, kernels, 3-mode equivalence
+│   │   ├── test_synthetic.py      graph construction, CSV loading, parameter validation (no dataset needed)
 │   │   ├── test_real_dataset.py   tests on the real dataset (skipped if it is missing)
-│   │   └── test_dask.py           Dask correctness tests (cluster tests skipped if Dask is missing)
+│   │   ├── test_dask.py           Dask correctness tests (cluster tests skipped if Dask is missing)
+│   │   └── test_integration_api.py  API/import consistency, compat modules, generator reproducibility, benchmark CLI
 │   ├── benchmarks/
-│   │   ├── benchmark.py       sequential vs multiprocessing vs Dask benchmark + overhead study
-│   │   └── results/           saved benchmark output (CSV + console log)
-│   ├── Graph_Analytics_Demo.ipynb   demo notebook (section 10 = Dask)
+│   │   ├── benchmark.py           real-dataset benchmark: sequential vs multiprocessing vs Dask + overhead study
+│   │   ├── scaling_benchmark.py   synthetic 20K..1M-node scalability benchmark (init / exec / total timing)
+│   │   └── results/               saved benchmark output (CSV + JSON + console logs; never overwritten)
+│   ├── Graph_Demo.ipynb       demo notebook (section 10 = Dask, section 12 = scalability on synthetic graphs)
 │   └── README.md              this file
 ├── distributed_infrastructure/    Member 5's cluster / scheduler / chunk / aggregation utilities (NOT modified)
 ├── test_cluster.py            Member 5's tests (NOT modified)
+├── conftest.py                shared `client` fixture (built with Member 5's create_cluster/close_cluster)
 ├── data/
 │   └── financial_analytics_dataset/   shared dataset (kept OUTSIDE the package, never modified)
-└── requirements.txt           Member 5's pinned requirements (dask[distributed], numpy, pandas, psutil)
+└── requirements.txt           Member 5's pinned requirements (dask[distributed], numpy, pandas, psutil, matplotlib, pytest)
 ```
 
 ## 3. Dataset format
@@ -179,11 +187,21 @@ from 239,828 B (dict) to 160,089 B (array), and its pickling CPU time from
 (960 KB CSR vs 837 KB dicts) but pickles ≈30× faster. In absolute terms
 pickling was never the dominant cost (see §13).
 
-*Trade-offs and rejected alternatives.* The contribution vector is still sent
-once per task per iteration (`tasks × 8N` bytes). `multiprocessing.shared_memory`
-could remove that copy, but adds buffer lifetime/cleanup, platform-specific
-quirks and a more fragile design, for a saving that the measurements show is
-small relative to worker start-up; it was deliberately not introduced. Chunks
+*Update - shared memory (current default for PageRank).* The measurements at
+1M nodes showed that pickling the graph into every worker and the contribution
+vector into every task was the dominant cost (the parallel modes were slower than
+sequential). PageRank therefore now keeps the CSR graph, the contribution vector and
+the result vector in `multiprocessing.shared_memory` blocks (`_shared.py`): the parent
+copies the graph once, writes `contrib` between iterations, and each task carries only
+`(token, n, nnz, start, end, base, damping)`; workers write their disjoint slice of the
+result in place. The barrier (`pool.map` / `gather`) still separates iterations, so
+there is no concurrent write to the same memory and no locks. The Dask mode uses the
+same blocks when its cluster is local (it falls back to the scatter design for a remote
+cluster, or with `use_shared_memory=False`); the multiprocessing mode falls back to the
+pickling design with `use_shared_memory=False` or the pure-Python kernel. Scores are
+bit-identical to sequential. Cost: the mode needs all workers on one machine, and block
+lifetime/cleanup is handled in `_shared.py` (blocks are always released in a `finally`).
+The pickling design described above is kept as the fallback. Chunks
 are balanced by node count, not by edge count, so a heavily skewed degree
 distribution can cause load imbalance (see §18).
 
@@ -310,21 +328,30 @@ To use another location, set the environment variable `GRAPH_DATASET_DIR`
 
 ## 16. Running the tests (from the project root, e.g. the VS Code terminal)
 
+Run them in this order (fast → slow); stop at the first failure and look at it before continuing.
+
 ```bash
-# synthetic tests — no dataset required
-python -m pytest graph_analytics/tests/test_synthetic.py -v
+# 0. collection only: proves every import resolves (a few seconds, runs nothing)
+python -m pytest graph_analytics/tests --collect-only -q
 
-# real dataset tests — skipped with a clear message if the CSVs are missing
-python -m pytest graph_analytics/tests/test_real_dataset.py -v
+# 1. fast, in-process: API consistency, compat modules, generator, benchmark CLI (~1-5 s)
+python -m pytest graph_analytics/tests/test_integration_api.py -v
 
-# Dask correctness tests (need Dask + Member 5's package; cluster tests are skipped otherwise)
+# 2. the two algorithm suites (start worker pools and a shared 2-worker Dask cluster; a few minutes on Windows)
+python -m pytest graph_analytics/tests/test_degree.py graph_analytics/tests/test_pagerank.py -q
+
+# 3. loading / graph construction / real dataset
+python -m pytest graph_analytics/tests/test_synthetic.py graph_analytics/tests/test_real_dataset.py -q
+
+# 4. Dask-specific tests
 python -m pytest graph_analytics/tests/test_dask.py -v
 
-# everything
-python -m pytest graph_analytics -v
+# 5. everything, including Member 5's test_cluster.py
+python -m pytest -q
 ```
 
-On Windows use `py -m pytest ...` if `python` is not on your PATH.
+On Windows use `py -m pytest ...` if `python` is not on your PATH. Test files overlap on purpose
+(`test_synthetic.py` also exercises both algorithms), so counts in step 5 are larger than the sum of 1-4.
 
 ## 17. Running the benchmark
 
@@ -371,13 +398,17 @@ if __name__ == "__main__":
 * The Dask mode passes its tests on **real Dask** (`dask[distributed]==2026.11.0`, Linux, Python 3.12,
   checked during the integration review - see §19). It has not been re-run on Windows / Python 3.13 by
   the reviewer.
-* The only saved three-way timing table is `comparison.csv` in the project root (one configuration per
-  algorithm; analysed in section 11 of the demo notebook). It is not a scalability study (see §19).
-* Windows behaviour is implemented with the `spawn` start method and
-  module-level workers, but the development sandbox was Linux, so it has not
-  been executed on Windows here.
-* No multi-core measurements exist yet (the sandbox had 1 core); speedup claims
-  must come from running the benchmark on real multi-core hardware.
+* Three-way timing tables: `comparison.csv` in the project root (real 20K dataset, section 11 of the
+  notebook) and the synthetic scaling runs in `benchmarks/results/scaling_*.csv`, analysed in
+  `benchmarks/results/BENCHMARK_REPORT.md` and section 12 of the notebook (see §20).
+* The scaling benchmarks were executed on the project laptop (Windows 11, Python 3.13, 8 physical / 16
+  logical cores, 7.82 GB RAM). The unit-test suite was executed in a Linux / Python 3.12 environment during
+  the review (907 passed); run `python -m pytest` on Windows before submission to confirm there too.
+* Multi-core measurements exist only for what is listed in §20: 1M nodes with 3, 4 and 5 workers (shared-memory
+  code) and older-code runs at 100K / 500K / 1M. **Not measured:** synthetic 20K, 250K, other densities,
+  2 / 6 / 8 workers at 1M, repeated runs. Several files in `benchmarks/results/` are empty (interrupted runs).
+* Speedups are modest (about 1.3x to 1.5x for PageRank at 1M); Degree Centrality is slower in parallel at every
+  measured size.
 * Chunks are balanced by node count, not edge count (load imbalance possible on
   heavily skewed graphs).
 * The graph, `contrib` vector and results are held in memory in each process;
@@ -474,3 +505,119 @@ skipped (never faked) if Dask or Member 5's package is not importable.
 * **Saved results**: `comparison.csv` (project root, three-way, one configuration per algorithm) and
   `graph_analytics/benchmarks/results/` (Sequential vs Multiprocessing from a 1-core sandbox; see its README).
   Timings depend on the machine; do not quote one machine's numbers as a general result.
+
+## 20. Scalability benchmark on synthetic graphs (`benchmarks/scaling_benchmark.py`)
+
+`benchmark.py` works on the real 20K-node dataset only. `scaling_benchmark.py` generates a
+reproducible synthetic graph (`generate_synthetic_graph(n, avg_degree=10, seed=42)`, the same density as the
+real data) so the three modes can be compared from 20K up to 1M nodes.
+
+### Methodology
+
+* **Identical input**: one graph per size is generated once and given to every mode; the SHA-256
+  `graph_fingerprint` is stored in every CSV row. Sequential always runs first (baseline + reference).
+* **Three times per run**, defined the same way for both parallel modes:
+  * `init_s` – infrastructure: multiprocessing = Pool create + shutdown (paid on every call);
+    Dask = cluster create (paid once per worker count; close time goes to the JSON).
+  * `exec_*` – the algorithm with infrastructure up (CSR build, scatter/dispatch, compute, merge).
+    Dask runs on a warm cluster after an untimed warm-up.
+  * `total_*` – `init + exec`, the exact end-to-end cost from a cold start. **Use `speedup_total` for
+    like-for-like claims**; `speedup_exec` shows what the parallel mode could achieve if start-up were free.
+* **Known limitation**: under `spawn`, worker boot is asynchronous, so part of it lands in the first
+  dispatch and is counted in multiprocessing's `exec` (`boot_wait_est_s` [E] bounds it). Because the pool is
+  created inside each call, a warm-pool multiprocessing `exec` cannot be measured without changing the algorithm modules.
+* Median of `--repeats` runs (min/max of exec kept), `speedup = T_seq / T_mode`, `efficiency = speedup / workers`.
+* Every row records max |difference| vs sequential (PageRank also requires the same iteration count; Degree
+  Centrality also requires identical integer degrees) and `PASS`/`FAIL`.
+* Rows are written to the CSV as soon as they are measured, so an out-of-memory kill keeps finished work.
+  Existing output files are never overwritten (use a new `--output` or `--overwrite`).
+* Safety: `--dry-run` prints the plan and a **heuristic** peak-memory estimate (calibrated on one 100K-node
+  measurement, ~630 bytes/node for the graph at average degree 10); a size whose estimate exceeds ~85% of the
+  currently available RAM is skipped unless `--force`. Worker counts >= the physical core count need
+  `--allow-saturation`. Dask workers get 1 GB each by default (Member 5's setting); change with `--dask-memory-limit`.
+
+### Commands (reference machine: Ryzen 7 7435HS, 8 cores / 16 threads, 8 GB RAM, Windows 11, Python 3.13)
+
+Run from the project root in a normal terminal (not inside Jupyter). Close browsers/IDEs for the large sizes.
+Check a plan first with `--dry-run` (prints the estimate, runs nothing).
+
+```powershell
+# 20K nodes (seconds-minutes)
+python -m graph_analytics.benchmarks.scaling_benchmark --sizes 20000 --workers 2 4 6 --repeats 3 --output graph_analytics/benchmarks/results/scaling_20k
+
+# 100K nodes
+python -m graph_analytics.benchmarks.scaling_benchmark --sizes 100000 --workers 2 4 6 --repeats 3 --output graph_analytics/benchmarks/results/scaling_100k
+
+# 250K nodes
+python -m graph_analytics.benchmarks.scaling_benchmark --sizes 250000 --workers 2 4 6 --repeats 3 --output graph_analytics/benchmarks/results/scaling_250k
+
+# 500K nodes (fewer repeats; check --dry-run first)
+python -m graph_analytics.benchmarks.scaling_benchmark --sizes 500000 --workers 2 4 6 --repeats 2 --output graph_analytics/benchmarks/results/scaling_500k
+
+# 1M nodes: only if the dry-run allows it (else add --force knowingly); fewest workers first
+python -m graph_analytics.benchmarks.scaling_benchmark --sizes 1000000 --workers 2 --repeats 1 --dry-run
+python -m graph_analytics.benchmarks.scaling_benchmark --sizes 1000000 --workers 2 --repeats 1 --output graph_analytics/benchmarks/results/scaling_1m_w2
+python -m graph_analytics.benchmarks.scaling_benchmark --sizes 1000000 --workers 4 --repeats 1 --output graph_analytics/benchmarks/results/scaling_1m_w4
+
+# 8 workers = every physical core: only deliberately, nothing else running
+python -m graph_analytics.benchmarks.scaling_benchmark --sizes 100000 --workers 8 --allow-saturation --output graph_analytics/benchmarks/results/scaling_100k_w8
+
+# Only one parallel mode / one algorithm / chunk-size sweep (Sequential always runs as the baseline)
+python -m graph_analytics.benchmarks.scaling_benchmark --sizes 100000 --workers 4 --modes multiprocessing --output graph_analytics/benchmarks/results/scaling_100k_mp
+python -m graph_analytics.benchmarks.scaling_benchmark --sizes 100000 --workers 4 --algorithms pagerank --chunk-sizes auto 5000 25000 --output graph_analytics/benchmarks/results/scaling_100k_chunks
+```
+
+Outputs (per `--output PREFIX`): `PREFIX.csv` (one row per algorithm/mode/workers/chunk; columns listed in
+`scaling_benchmark.COLUMNS`) and `PREFIX.json` (system info, arguments, graph sizes + fingerprints, Dask cluster
+create/close times). The notebook's section 12 loads every `results/scaling_*.csv` and plots them.
+
+## 21. Which module is canonical (loader and parallel helpers)
+
+| Purpose | Canonical module | Compatibility module | Relationship |
+|---|---|---|---|
+| CSV loading, `GraphData`, `load_graph`, CSR view | `data_loading.py` | `data_loader.py` | `data_loader` only re-exports the `data_loading` objects (same classes, same functions) and emits a `DeprecationWarning`. Nothing in the project imports it. |
+| validation, partitioning, pool lifecycle, `require_graph` | `_parallel_utils.py` | `parallel.py` | `parallel.py` was an older, weaker copy of `_parallel_utils`; it now re-exports the canonical helpers and keeps `make_chunks`, which has no equivalent. Nothing in the project imports it. |
+
+`require_graph(graph)` is called first by every public entry point (sequential, multiprocessing and Dask, both
+algorithms) and raises `TypeError("graph must be a GraphData instance, got ...")`, so a wrong object fails
+immediately instead of deep inside a worker. `tests/test_integration_api.py` pins this structure (the aliases must
+stay aliases).
+
+### Status of this integration step
+
+* Verified in the review sandbox (Linux, Python 3.12, **1 CPU core**): all 829 tests collect; the new
+  `test_integration_api.py` (47 tests) passes; the validation / edge-case classes (`TestInvalidInput`,
+  `TestEdgeCases`, `TestDanglingAndEdgeCases`, 132 tests) pass; one tiny smoke run of the scaling benchmark
+  (3,000 nodes, 2 workers, 1 repeat, all three modes) produced identical results in all modes.
+* The 1-core sandbox timings are not meaningful for speedup; the speedup figures quoted in §20 come from the
+  project laptop. Not run anywhere: the configurations listed as "not measured" in §20.
+
+## 20. Scaling results and report (what was actually measured)
+
+Generate the charts, `summary.csv` and `BENCHMARK_REPORT.md` from the result files (reads only existing CSVs,
+never runs a benchmark):
+
+```
+python -m graph_analytics.benchmarks.make_report
+```
+
+Benchmark commands used on the laptop (run from the project root, one at a time, with other programs closed;
+use a NEW `--output` name every time because existing results are never overwritten):
+
+```
+python -m graph_analytics.benchmarks.scaling_benchmark --sizes 1000000 --workers 4 --repeats 1 --force --output graph_analytics/benchmarks/results/scaling_1m_w4_shm
+```
+
+| Executed | Workers | Code version |
+|---|---|---|
+| 100,000 nodes | 2 | before shared memory |
+| 500,000 nodes | 2 | before shared memory |
+| 1,000,000 nodes | 3 | before and after shared memory |
+| 1,000,000 nodes | 4, 5 | after shared memory |
+
+All runs: random graph, average degree 10, seed 42, `repeats = 1`, 0 correctness failures. **Not measured:**
+20K synthetic, 250K, densities other than 10, 2 / 6 / 8 workers at 1M, repeated runs (limited by about 1 to 2 GB
+free RAM). Headline (PageRank, 1M nodes, after shared memory): multiprocessing speedup_total 1.31 / 1.49 / 1.40 at
+3 / 4 / 5 workers; Dask speedup_exec 1.22 to 1.35 but speedup_total 0.77 to 0.82 (cluster start-up about 1.9 s).
+Degree Centrality: parallel slower in all measured cases. Details, charts and limitations:
+`graph_analytics/benchmarks/results/BENCHMARK_REPORT.md` (charts in `results/charts/`).
