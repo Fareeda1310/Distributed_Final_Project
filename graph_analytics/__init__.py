@@ -41,6 +41,21 @@ from .pagerank import (
     pagerank_sequential,
 )
 
+
+
+from .graph_builder import generate_graph
+from .traversal import (
+    BFSResult,
+    ShortestPathResult,
+    bfs_single_source,
+    shortest_path_single_pair,
+    bfs_sequential,
+    bfs_multiprocessing,
+    bfs_dask,
+    shortest_path_sequential,
+    shortest_path_multiprocessing,
+    shortest_path_dask,
+)
 __all__ = [
     "GraphData",
     "GraphDataError",
@@ -55,4 +70,15 @@ __all__ = [
     "pagerank_multiprocessing",
     "degree_centrality_dask",
     "pagerank_dask",
+    "generate_graph",
+    "BFSResult",
+    "ShortestPathResult",
+    "bfs_single_source",
+    "shortest_path_single_pair",
+    "bfs_sequential",
+    "bfs_multiprocessing",
+    "bfs_dask",
+    "shortest_path_sequential",
+    "shortest_path_multiprocessing",
+    "shortest_path_dask"
 ]
