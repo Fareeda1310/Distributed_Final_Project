@@ -20,11 +20,14 @@ pytest is run from any sub-directory.
 
 import pytest
 
-from distributed_infrastructure import close_cluster, create_cluster
-
 
 @pytest.fixture(scope="module")
 def client():
+    # Imported inside the fixture on purpose: importing distributed_infrastructure
+    # at module level would run while pytest loads this conftest, before
+    # monte_carlo has set its BLAS thread limits.
+    from distributed_infrastructure import close_cluster, create_cluster
+
     cluster, dask_client = create_cluster(n_workers=2)
     try:
         yield dask_client

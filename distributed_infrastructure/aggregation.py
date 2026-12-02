@@ -1,5 +1,7 @@
-import numpy as np
 from numbers import Real, Integral
+
+# NumPy is imported lazily inside the functions that need it, so that importing
+# this package does not load NumPy (see cluster_manager.__getattr__).
 
 
 def aggregate_sum(partial_results):
@@ -21,7 +23,8 @@ def aggregate_sum(partial_results):
     ):
         raise TypeError("Partial results must contain numeric values")
 
-    return sum(results)
+    # Python ints never overflow; NumPy integers would wrap around silently.
+    return sum(int(v) if isinstance(v, Integral) else v for v in results)
 
 
 def aggregate_weighted_mean(partial_sums, partial_counts):
@@ -85,6 +88,8 @@ def aggregate_arrays(partial_arrays):
     if len(partial_arrays) == 0:
         raise ValueError("Partial arrays cannot be empty")
 
+    import numpy as np
+
     arrays = [np.asarray(array) for array in partial_arrays]
 
     first_shape = arrays[0].shape
@@ -114,6 +119,9 @@ def _validate_numeric_list(values, name):
     if any(isinstance(v, bool) or not isinstance(v, Real) for v in values):
         raise TypeError(f"{name} must contain numeric values")
 
+    if any(v != v for v in values):
+        raise ValueError(f"{name} must not contain NaN")
+
     return values
 
 
@@ -140,6 +148,8 @@ def aggregate_concat(partial_arrays):
 
     if not partial_arrays:
         raise ValueError("Partial arrays cannot be empty")
+
+    import numpy as np
 
     return np.concatenate([np.asarray(a) for a in partial_arrays], axis=0)
 

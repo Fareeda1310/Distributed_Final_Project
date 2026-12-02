@@ -119,9 +119,20 @@ def split_into_n_chunks(data, n_chunks):
     if data_length == 0:
         return []
 
-    chunk_size = -(-data_length // min(n_chunks, data_length))
+    n_chunks = min(n_chunks, data_length)
 
-    return split_data(data, chunk_size)
+    # Balanced: sizes differ by at most one item (e.g. 10 items / 4 -> 3,3,2,2).
+    base_size, remainder = divmod(data_length, n_chunks)
+
+    chunks = []
+    start = 0
+
+    for index in range(n_chunks):
+        size = base_size + (1 if index < remainder else 0)
+        chunks.append(data[start:start + size])
+        start += size
+
+    return chunks
 
 
 def chunk_ranges(total, chunk_size=DEFAULT_CHUNK_SIZE):
@@ -137,7 +148,9 @@ def chunk_ranges(total, chunk_size=DEFAULT_CHUNK_SIZE):
     if isinstance(total, bool) or not isinstance(total, Integral) or total < 0:
         raise ValueError("Total must be a non-negative integer")
 
+    total = int(total)
+
     return [
         (start, min(start + chunk_size, total))
-        for start in range(0, int(total), chunk_size)
+        for start in range(0, total, chunk_size)
     ]

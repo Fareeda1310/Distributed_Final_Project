@@ -1,7 +1,6 @@
 import math
 from numbers import Integral, Real
 
-from dask.distributed import Client, LocalCluster
 from dask.utils import parse_bytes
 
 from .config import (
@@ -12,10 +11,29 @@ from .config import (
 )
 
 
+def __getattr__(name):
+    """
+    Lazy access to ``Client`` / ``LocalCluster``.
+
+    ``import distributed`` loads NumPy. Importing it lazily keeps
+    ``import distributed_infrastructure`` free of NumPy, so that packages
+    which must set BLAS thread limits before NumPy loads (monte_carlo) are
+    not affected by import order.
+    """
+
+    if name in ("Client", "LocalCluster"):
+        from dask import distributed
+
+        return getattr(distributed, name)
+
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def create_cluster(
     n_workers=DEFAULT_WORKERS,
     threads_per_worker=THREADS_PER_WORKER,
-    memory_limit=MEMORY_LIMIT
+    memory_limit=MEMORY_LIMIT,
+    processes=PROCESSES
 ):
     """
     Create a local Dask cluster and connect a client to it.
@@ -23,7 +41,11 @@ def create_cluster(
     Args:
         n_workers: Number of workers.
         threads_per_worker: Number of threads per worker.
-        memory_limit: Memory limit for each worker.
+        memory_limit: Memory limit for each worker (default 1GB, or the
+            DISTRIBUTED_MEMORY_LIMIT environment variable). A task that
+            allocates more than this kills its worker (KilledWorker).
+        processes: True for separate worker processes (default), False for
+            threads inside the current process.
 
     Returns:
         A tuple containing the LocalCluster and Dask Client.
@@ -41,8 +63,8 @@ def create_cluster(
     if threads_per_worker <= 0:
         raise ValueError("Threads per worker must be greater than zero")
 
-    if not isinstance(PROCESSES, bool):
-        raise TypeError("PROCESSES configuration must be a boolean")
+    if not isinstance(processes, bool):
+        raise TypeError("Processes must be a boolean")
 
     if isinstance(memory_limit, bool):
         raise TypeError("Memory limit must be a positive number, string, or None")
@@ -73,17 +95,22 @@ def create_cluster(
     elif memory_limit is not None:
         raise TypeError("Invalid memory limit type")
 
-    cluster = LocalCluster(
+    # Resolved at call time so the names stay patchable and imports stay lazy.
+    local_cluster_class = globals().get("LocalCluster") or __getattr__("LocalCluster")
+    client_class = globals().get("Client") or __getattr__("Client")
+
+    cluster = local_cluster_class(
         n_workers=int(n_workers),
         threads_per_worker=int(threads_per_worker),
-        processes=PROCESSES,
+        processes=processes,
         memory_limit=memory_limit
     )
 
     try:
-        client = Client(cluster)
+        client = client_class(cluster)
 
-    except Exception:
+    except BaseException:
+        # BaseException: also cleans up on KeyboardInterrupt.
         cluster.close()
         raise
 
