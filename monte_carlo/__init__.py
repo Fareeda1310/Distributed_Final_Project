@@ -5,9 +5,10 @@ Monte Carlo Engine (Member 4)
 Large-scale Monte Carlo portfolio risk simulation with three execution modes:
 sequential, multiprocessing and Dask distributed.
 
-IMPORTANT: this package must be imported BEFORE numpy so that the BLAS thread
-limits below are applied. Otherwise one "sequential" process could silently use
-several cores and the speed-up comparison between the modes would be unfair.
+Fair timing needs every process (sequential, pool worker, Dask worker) to use ONE
+BLAS thread. That is enforced at run time with threadpoolctl (see threads.py), which
+works even if numpy was imported earlier. The environment variables below are only an
+extra safety net for the case where this package is imported before numpy.
 """
 
 import os
@@ -39,3 +40,4 @@ from .engine import (  # noqa: E402
     ExperimentError,
 )
 from .monitoring import ResourceMonitor  # noqa: E402
+from .threads import blas_thread_info, max_blas_threads  # noqa: E402

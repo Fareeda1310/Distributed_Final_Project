@@ -1,0 +1,43 @@
+{
+  "cpu": "Intel64 Family 6 Model 142 Stepping 12, GenuineIntel",
+  "physical_cores": 4,
+  "logical_cores": 8,
+  "ram_gb": 15.78,
+  "os": "Windows-10-10.0.19045-SP0",
+  "python": "3.13.1",
+  "numpy": "2.5.5",
+  "pandas": "3.1.1",
+  "dask": "2026.11.0",
+  "distributed": "2026.11.0",
+  "blas_threads_per_process": 1,
+  "blas_libraries": [
+    [
+      "blas",
+      "openblas",
+      1
+    ]
+  ],
+  "arguments": {
+    "experiment": "all",
+    "sizes": [
+      100000,
+      1000000,
+      10000000
+    ],
+    "workers": [
+      2,
+      8
+    ],
+    "chunk_size": 100000,
+    "chunk_sizes": [
+      1000,
+      10000,
+      50000,
+      100000,
+      500000
+    ],
+    "repeats": 3,
+    "horizon": 21,
+    "seed": 42
+  }
+}

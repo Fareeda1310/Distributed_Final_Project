@@ -48,6 +48,29 @@ class MarketModel:
     corr: np.ndarray               # (d, d) correlation matrix (positive definite)
     initial_prices: np.ndarray = field(default=None)   # (d,) optional, informational
 
+    def __post_init__(self):
+        d = len(self.asset_ids)
+
+        for name in ("weights", "mu", "sigma"):
+            arr = np.asarray(getattr(self, name), dtype=float)
+
+            if arr.shape != (d,):
+                raise ValueError(f"{name} must have one value per asset ({d}), got shape {arr.shape}")
+
+            if not np.isfinite(arr).all():
+                raise ValueError(f"{name} contains NaN / infinite values")
+
+        if d == 0:
+            raise ValueError("A market needs at least one asset")
+
+        if (self.sigma <= 0).any():
+            raise ValueError("sigma must be positive")
+
+        if (self.weights < 0).any() or abs(float(self.weights.sum()) - 1.0) > 1e-6:
+            raise ValueError("weights must be non-negative and sum to 1")
+
+        _validate_correlation(np.asarray(self.corr, dtype=float), self.asset_ids)
+
     @property
     def n_assets(self):
         return len(self.asset_ids)
@@ -69,30 +92,71 @@ def _nearest_correlation(corr, eps=1e-8):
     return (fixed + fixed.T) / 2.0
 
 
+def _read_csv(path, what):
+    try:
+        frame = pd.read_csv(path)
+    except pd.errors.EmptyDataError:
+        raise ValueError(f"{what} file is empty: {path}") from None
+
+    if frame.empty:
+        raise ValueError(f"{what} file has no data rows: {path}")
+
+    return frame
+
+
 def _validate_params(params):
     missing = [c for c in _REQUIRED_PARAM_COLUMNS if c not in params.columns]
     if missing:
         raise ValueError(f"Parameters file is missing columns: {missing}")
 
-    if params.empty:
-        raise ValueError("Parameters file is empty")
+    if params["asset_id"].isna().any() or params["asset_id"].duplicated().any():
+        raise ValueError("asset_id values must be present and unique")
 
-    if params["asset_id"].duplicated().any():
-        raise ValueError("Duplicate asset_id values in parameters file")
+    numeric_columns = list(_REQUIRED_PARAM_COLUMNS[1:]) + (
+        ["initial_price_usd"] if "initial_price_usd" in params.columns else [])
 
-    numeric = params[list(_REQUIRED_PARAM_COLUMNS[1:])]
+    for column in numeric_columns:
+        values = pd.to_numeric(params[column], errors="coerce").to_numpy(dtype=float)
 
-    if numeric.isna().any().any():
-        raise ValueError("Parameters file contains missing values")
+        # NaN, +inf and -inf are all rejected here (np.isfinite is False for each of them)
+        bad = ~np.isfinite(values)
+        if bad.any():
+            ids = list(params["asset_id"][bad].astype(str))[:5]
+            raise ValueError(
+                f"Column '{column}' contains missing / non-numeric / infinite values "
+                f"(assets: {ids})")
+
+        params[column] = values
 
     if (params["annual_volatility"] <= 0).any():
         raise ValueError("annual_volatility must be positive for every asset")
+
+    if (params["annual_volatility"] > 5.0).any():
+        raise ValueError("annual_volatility above 500 % is not a realistic input (check the units)")
+
+    if (params["annual_expected_return"] <= -1.0).any():
+        raise ValueError("annual_expected_return must be greater than -100 %")
 
     if (params["portfolio_weight"] < 0).any():
         raise ValueError("portfolio_weight cannot be negative (long-only portfolio)")
 
     if params["portfolio_weight"].sum() <= 0:
         raise ValueError("portfolio_weight must sum to a positive value")
+
+    if "initial_price_usd" in params.columns and (params["initial_price_usd"] <= 0).any():
+        raise ValueError("initial_price_usd must be positive")
+
+
+def _validate_correlation(corr, asset_ids):
+    if not np.isfinite(corr).all():
+        raise ValueError("The correlation matrix contains NaN / infinite values")
+
+    if corr.shape != (len(asset_ids), len(asset_ids)):
+        raise ValueError(f"Correlation matrix has shape {corr.shape}, expected "
+                         f"{(len(asset_ids), len(asset_ids))}")
+
+    if np.abs(corr).max() > 1.0 + 1e-9:
+        raise ValueError("Correlation values must be between -1 and 1")
 
 
 def load_market_data(params_csv=DEFAULT_PARAMS_CSV, returns_csv=DEFAULT_RETURNS_CSV):
@@ -106,7 +170,7 @@ def load_market_data(params_csv=DEFAULT_PARAMS_CSV, returns_csv=DEFAULT_RETURNS_
             treated as uncorrelated.
     """
 
-    params = pd.read_csv(params_csv)
+    params = _read_csv(params_csv, "Parameters")
     _validate_params(params)
 
     asset_ids = tuple(params["asset_id"].astype(str))
@@ -124,7 +188,7 @@ def load_market_data(params_csv=DEFAULT_PARAMS_CSV, returns_csv=DEFAULT_RETURNS_
     if returns_csv is None:
         corr = np.eye(len(asset_ids))
     else:
-        returns = pd.read_csv(returns_csv)
+        returns = _read_csv(returns_csv, "Daily returns")
 
         if "date" in returns.columns:
             returns = returns.drop(columns=["date"])
@@ -135,17 +199,31 @@ def load_market_data(params_csv=DEFAULT_PARAMS_CSV, returns_csv=DEFAULT_RETURNS_
             raise ValueError(f"Daily returns file has no column for assets: {missing[:5]}")
 
         returns = returns[list(asset_ids)]       # same asset order as the parameters
+        values = returns.apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
 
-        if returns.isna().any().any():
-            raise ValueError("Daily returns file contains missing values")
+        # checked BEFORE computing the correlation, so bad data can never leak into it
+        if not np.isfinite(values).all():
+            bad_cols = [asset_ids[j] for j in np.where(~np.isfinite(values).all(axis=0))[0]][:5]
+            raise ValueError(f"Daily returns contain missing / non-numeric / infinite values "
+                             f"(assets: {bad_cols})")
 
-        if len(returns) < 2:
+        if values.shape[0] < 2:
             raise ValueError("Need at least two daily observations to estimate correlations")
 
-        corr = np.corrcoef(returns.to_numpy(dtype=float), rowvar=False)
-        corr = np.atleast_2d(corr)
+        if (values <= -1.0).any():
+            raise ValueError("A daily return of -100 % or less is not valid")
+
+        flat = np.where(values.std(axis=0) < 1e-12)[0]
+
+        if flat.size:
+            raise ValueError("Daily returns are constant for assets "
+                             f"{[asset_ids[j] for j in flat][:5]}: correlation is undefined")
+
+        corr = np.atleast_2d(np.corrcoef(values, rowvar=False))
+        _validate_correlation(corr, asset_ids)
         corr = _nearest_correlation(corr)
 
+    _validate_correlation(corr, asset_ids)
     return MarketModel(asset_ids, weights, mu, sigma, corr, prices)
 
 

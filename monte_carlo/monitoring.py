@@ -1,8 +1,15 @@
 """
 Resource monitoring used while an experiment runs (CPU %, RAM).
 
-RAM is the resident memory of the driver process plus ALL its child processes,
-so it covers multiprocessing pool workers and local Dask workers alike.
+What is measured (be precise about this in reports):
+  * cpu_percent          SYSTEM-WIDE CPU usage of the whole machine (psutil.cpu_percent),
+                         so other programs running at the same time are included.
+  * process_cpu_percent  CPU used by the driver process plus all its child processes
+                         (pool / Dask workers). 100 = one fully used core, so it can be
+                         higher than 100 on multi-core runs.
+  * memory_mb            resident memory (RSS) of the driver plus ALL its child
+                         processes, i.e. multiprocessing pool workers and local Dask
+                         workers. It is a total, not a per-worker value.
 """
 
 import threading
@@ -16,7 +23,7 @@ class ResourceMonitor:
         with ResourceMonitor() as monitor:
             ...run...
         monitor.summary()       # averages / peaks
-        monitor.samples         # [(seconds, cpu_percent, memory_mb), ...] for GUI charts
+        monitor.samples         # [(seconds, system_cpu %, memory_mb, process_cpu %), ...]
         monitor.latest()        # last sample, for the live monitoring screen
     """
 
@@ -28,6 +35,7 @@ class ResourceMonitor:
         self._t0 = None
         self._baseline_mb = 0.0
         self._process = psutil.Process()
+        self._known = {}                       # pid -> Process (cpu_percent needs a stable object)
 
     def _memory_mb(self):
         total = 0
@@ -45,11 +53,38 @@ class ResourceMonitor:
 
         return total / 1024 ** 2
 
+    def _process_cpu(self):
+        """Summed CPU % of driver + children (first reading of a new process is 0)."""
+
+        try:
+            current = [self._process] + self._process.children(recursive=True)
+        except psutil.Error:
+            current = [self._process]
+
+        total = 0.0
+        alive = set()
+
+        for proc in current:
+            known = self._known.setdefault(proc.pid, proc)
+            alive.add(proc.pid)
+
+            try:
+                total += known.cpu_percent(interval=None)
+            except psutil.Error:
+                continue
+
+        for pid in set(self._known) - alive:
+            del self._known[pid]
+
+        return total
+
     def _sample(self):
+        # sample layout: (seconds, system cpu %, memory MB of the process tree, process-tree cpu %)
         self.samples.append((
             time.perf_counter() - self._t0,
             psutil.cpu_percent(interval=None),
             self._memory_mb(),
+            self._process_cpu(),
         ))
 
     def _loop(self):
@@ -58,6 +93,8 @@ class ResourceMonitor:
 
     def start(self):
         psutil.cpu_percent(interval=None)       # first call only primes the counter
+        self._known = {}
+        self._process_cpu()
         self.samples = []
         self._stop.clear()
         self._t0 = time.perf_counter()
@@ -89,15 +126,19 @@ class ResourceMonitor:
     def summary(self):
         if not self.samples:
             return {"avg_cpu_percent": 0.0, "peak_cpu_percent": 0.0,
+                    "avg_process_cpu_percent": 0.0, "peak_process_cpu_percent": 0.0,
                     "baseline_memory_mb": 0.0, "peak_memory_mb": 0.0,
                     "memory_increase_mb": 0.0}
 
         cpu = [s[1] for s in self.samples[1:]] or [0.0]
+        proc_cpu = [s[3] for s in self.samples[1:]] or [0.0]
         mem = [s[2] for s in self.samples]
 
         return {
             "avg_cpu_percent": sum(cpu) / len(cpu),
             "peak_cpu_percent": max(cpu),
+            "avg_process_cpu_percent": sum(proc_cpu) / len(proc_cpu),
+            "peak_process_cpu_percent": max(proc_cpu),
             "baseline_memory_mb": self._baseline_mb,
             "peak_memory_mb": max(mem),
             "memory_increase_mb": max(mem) - self._baseline_mb,

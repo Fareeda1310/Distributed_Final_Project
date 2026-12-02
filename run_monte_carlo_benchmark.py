@@ -7,13 +7,24 @@ Monte Carlo benchmark: produces the numbers and charts for the report.
     python run_monte_carlo_benchmark.py --experiment accuracy # error vs number of simulations
     python run_monte_carlo_benchmark.py --experiment all
 
-Outputs (folder ./results):  monte_carlo_<experiment>.csv  and  *.png charts.
+Outputs (folder ./results/monte_carlo):
+    environment.json                  CPU, RAM, OS, Python / numpy / dask versions, BLAS threads
+    monte_carlo_<experiment>.csv      one row per run
+    charts/monte_carlo_*.png          charts
+
+Every number comes from a real run on the machine that executes this script; nothing is
+pre-filled. For the project-wide report (all three algorithms, speed-up / efficiency /
+utilisation / task-distribution charts and the PDF) use the shared suite:
+    python -m experiment_manager.benchmark_suite --engine monte_carlo --preset project --repeat 3
 """
 
 import monte_carlo  # noqa: F401  (must come before numpy)
 
 import argparse
+import json
 import os
+import platform
+import sys
 
 import numpy as np
 import pandas as pd
@@ -27,7 +38,8 @@ from monte_carlo import (
     compare_results,
 )
 
-OUT_DIR = "results"
+OUT_DIR = os.path.join("results", "monte_carlo")
+CHART_DIR = os.path.join(OUT_DIR, "charts")
 
 
 def parse_args():
@@ -57,6 +69,39 @@ def median_run(market, cfg, repeats, client=None):
     runs = [run_simulation(market, cfg, client=client) for _ in range(repeats)]
     runs.sort(key=lambda r: r["performance"]["execution_time"])
     return runs[len(runs) // 2]
+
+
+def save_environment(args):
+    """Record the machine and library versions next to the results."""
+
+    import dask
+    import distributed
+    import psutil
+
+    info = {
+        "cpu": platform.processor() or platform.machine(),
+        "physical_cores": psutil.cpu_count(logical=False),
+        "logical_cores": os.cpu_count(),
+        "ram_gb": round(psutil.virtual_memory().total / 1024 ** 3, 2),
+        "os": platform.platform(),
+        "python": sys.version.split()[0],
+        "numpy": np.__version__,
+        "pandas": pd.__version__,
+        "dask": dask.__version__,
+        "distributed": distributed.__version__,
+        "blas_threads_per_process": monte_carlo.max_blas_threads(),
+        "blas_libraries": [list(x) for x in monte_carlo.blas_thread_info()],
+        "arguments": vars(args),
+    }
+
+    os.makedirs(OUT_DIR, exist_ok=True)
+    path = os.path.join(OUT_DIR, "environment.json")
+
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(info, f, indent=2)
+
+    print(f"saved {path}  ({info['logical_cores']} logical cores, {info['ram_gb']} GB RAM)")
+    return info
 
 
 def save(df, name):
@@ -94,7 +139,8 @@ def plot(df, name, x, y_list, titles, group="mode", logx=False, logy=False):
 
     axes[0].legend()
     fig.tight_layout()
-    path = os.path.join(OUT_DIR, f"monte_carlo_{name}.png")
+    os.makedirs(CHART_DIR, exist_ok=True)
+    path = os.path.join(CHART_DIR, f"monte_carlo_{name}.png")
     fig.savefig(path, dpi=130)
     plt.close(fig)
     print(f"saved {path}")
@@ -231,6 +277,7 @@ def experiment_accuracy(args, market):
 def main():
     args = parse_args()
     market = load_market_data()
+    save_environment(args)
     print("analytic mean/std:", analytic_moments(market, args.horizon))
 
     chosen = ["modes", "chunks", "accuracy", "scheduling"] if args.experiment == "all" else [args.experiment]
