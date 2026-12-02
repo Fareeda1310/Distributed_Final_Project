@@ -139,6 +139,72 @@ def managed_pool(
             stats["pool_shutdown_seconds"] = time.perf_counter() - t1
 
 
+@contextmanager
+def pool_scope(
+    processes: int,
+    initializer: Optional[Callable] = None,
+    initargs: tuple = (),
+    stats: Optional[Dict[str, float]] = None,
+    pool: Any = None,
+) -> Iterator[Any]:
+    """
+    Resource scope used by the multiprocessing algorithms.
+
+    * ``pool is None``  -> the algorithm OWNS the pool: :func:`managed_pool` creates it and
+      closes it (``terminate()`` on error), exactly as before.
+    * ``pool`` given     -> the caller owns the pool (e.g. a Warm Run reusing one pool). It is
+      used as-is and is NEVER closed or terminated here, not even on error.
+    """
+    if pool is not None:
+        yield pool
+        return
+    with managed_pool(processes, initializer, initargs, stats=stats) as owned:
+        yield owned
+
+
+def probe_worker(_: Any) -> int:
+    """
+    Readiness probe (module-level so it pickles under spawn). Importing ``pagerank`` inside the
+    worker loads the package and NumPy, so a probed worker is really ready to run tasks. The short
+    sleep keeps one worker from draining the whole probe batch, so different workers get tasks.
+    """
+    import os
+
+    from . import pagerank  # noqa: F401  (import is the point)
+    time.sleep(0.02)
+    return os.getpid()
+
+
+def verify_pool_ready(pool: Any, workers: int, timeout: float = 60.0) -> List[int]:
+    """
+    Prove that ``workers`` DISTINCT worker processes of ``pool`` are alive and executing tasks.
+
+    Sends probe batches until ``workers`` different PIDs have answered. ``timeout`` (seconds) is a hard
+    bound on the whole call: every wait uses ``map_async(...).get(remaining)``, so a pool whose workers
+    are stuck makes this raise ``RuntimeError`` after about ``timeout`` seconds instead of blocking
+    forever. Returns the sorted PIDs. A pool that merely finished its constructor is not enough: under
+    ``spawn`` the interpreters boot asynchronously.
+
+    On timeout the pool is NOT touched (it may belong to the caller); probe tasks already queued in it
+    stay queued, so a timed-out pool should be discarded by whoever owns it.
+    """
+    deadline = time.perf_counter() + timeout
+    seen: set = set()
+    while True:
+        remaining = deadline - time.perf_counter()
+        if remaining <= 0:
+            raise RuntimeError(f"only {len(seen)} of {workers} pool workers became ready within {timeout}s")
+        batch = pool.map_async(probe_worker, range(workers * 8), chunksize=1)
+        try:
+            seen.update(batch.get(timeout=remaining))
+        except mp.TimeoutError:
+            raise RuntimeError(
+                f"pool workers did not answer the readiness probe within {timeout}s "
+                f"({len(seen)} of {workers} ready)") from None
+        if len(seen) >= workers:
+            return sorted(seen)
+
+
 # --------------------------------------------------------------------------- #
 # Serialization measurement
 # --------------------------------------------------------------------------- #

@@ -42,7 +42,7 @@ from typing import Dict, List, Optional, Tuple
 
 from ._parallel_utils import (
     make_ranges,
-    managed_pool,
+    pool_scope,
     pickle_cost,
     require_graph,
     validate_parallel_params,
@@ -113,6 +113,7 @@ def degree_centrality_multiprocessing(
     num_processes: int = 4,
     chunk_size: Optional[int] = None,
     measure_overhead: bool = False,
+    pool=None,
 ) -> DegreeCentralityResult:
     """
     Degree centrality using a ``spawn`` multiprocessing Pool.
@@ -125,6 +126,11 @@ def degree_centrality_multiprocessing(
     measure_overhead : also serialise the real task/result payloads once
                     (outside the timed region) to report their size and
                     pickling time in ``result.overhead``.
+
+    pool          : optional existing ``multiprocessing`` Pool owned by the CALLER (Warm Run).
+                    It is used as-is and never closed here, and ``execution_time_seconds``
+                    then excludes pool creation/shutdown. ``None`` (default) -> this function
+                    creates and closes its own pool and the time includes both (legacy behaviour).
 
     Invalid parameters raise ``TypeError``/``ValueError`` (never silently
     corrected). Call from inside ``if __name__ == "__main__":`` on Windows.
@@ -152,9 +158,9 @@ def degree_centrality_multiprocessing(
 
     workers = min(num_processes, len(ranges))
     degrees = array("q", bytes(8 * n))
-    with managed_pool(workers, stats=measured) as pool:
+    with pool_scope(workers, stats=measured, pool=pool) as active_pool:
         t = time.perf_counter()
-        results = pool.map(_degree_task, tasks, chunksize=1)  # blocks until ALL chunks are done
+        results = active_pool.map(_degree_task, tasks, chunksize=1)  # blocks until ALL chunks are done
         measured["dispatch_wall_seconds"] = time.perf_counter() - t
 
     t = time.perf_counter()

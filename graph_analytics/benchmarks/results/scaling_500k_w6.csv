@@ -1,1 +1,0 @@
-algorithm,mode,nodes,edges,avg_degree,workers,chunk_size,chunks,repeats,init_s,boot_wait_est_s,exec_median_s,exec_min_s,exec_max_s,total_median_s,speedup_exec,speedup_total,efficiency_exec,efficiency_total,iterations,converged,max_abs_diff,correct,graph_gen_s,structure,seed,fingerprint,parent_rss_mb,kernel

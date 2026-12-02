@@ -44,8 +44,13 @@ Your_Project/
 │   │   └── test_integration_api.py  API/import consistency, compat modules, generator reproducibility, benchmark CLI
 │   ├── benchmarks/
 │   │   ├── benchmark.py           real-dataset benchmark: sequential vs multiprocessing vs Dask + overhead study
-│   │   ├── scaling_benchmark.py   synthetic 20K..1M-node scalability benchmark (init / exec / total timing)
-│   │   └── results/               saved benchmark output (CSV + JSON + console logs; never overwritten)
+│   │   ├── scaling_benchmark.py   synthetic-graph scalability benchmark (cold / warm timing)
+│   │   ├── scaling_report.py      writes the per-run scaling_summary.md / scaling_comparison.md
+│   │   └── results/
+│   │       ├── BENCHMARK_REPORT.md    analysis of the retained runs
+│   │       ├── summary.csv            all retained runs in one table (run_id, role = primary / earlier)
+│   │       └── new/scaling_<timestamp>/   one folder per run: scaling_results.csv, scaling_metadata.json,
+│   │                                      scaling_summary.md, scaling_comparison.md
 │   ├── Graph_Demo.ipynb       demo notebook (section 10 = Dask, section 12 = scalability on synthetic graphs)
 │   └── README.md              this file
 ├── distributed_infrastructure/    Member 5's cluster / scheduler / chunk / aggregation utilities (NOT modified)
@@ -187,10 +192,8 @@ from 239,828 B (dict) to 160,089 B (array), and its pickling CPU time from
 (960 KB CSR vs 837 KB dicts) but pickles ≈30× faster. In absolute terms
 pickling was never the dominant cost (see §13).
 
-*Update - shared memory (current default for PageRank).* The measurements at
-1M nodes showed that pickling the graph into every worker and the contribution
-vector into every task was the dominant cost (the parallel modes were slower than
-sequential). PageRank therefore now keeps the CSR graph, the contribution vector and
+*Update - shared memory (current default for PageRank).* To avoid pickling the graph
+into every worker and the contribution vector into every task, PageRank now keeps the CSR graph, the contribution vector and
 the result vector in `multiprocessing.shared_memory` blocks (`_shared.py`): the parent
 copies the graph once, writes `contrib` between iterations, and each task carries only
 `(token, n, nnz, start, end, base, damping)`; workers write their disjoint slice of the
@@ -399,16 +402,19 @@ if __name__ == "__main__":
   checked during the integration review - see §19). It has not been re-run on Windows / Python 3.13 by
   the reviewer.
 * Three-way timing tables: `comparison.csv` in the project root (real 20K dataset, section 11 of the
-  notebook) and the synthetic scaling runs in `benchmarks/results/scaling_*.csv`, analysed in
+  notebook) and the synthetic scaling runs in `benchmarks/results/new/`, analysed in
   `benchmarks/results/BENCHMARK_REPORT.md` and section 12 of the notebook (see §20).
 * The scaling benchmarks were executed on the project laptop (Windows 11, Python 3.13, 8 physical / 16
   logical cores, 7.82 GB RAM). The unit-test suite was executed in a Linux / Python 3.12 environment during
-  the review (907 passed); run `python -m pytest` on Windows before submission to confirm there too.
-* Multi-core measurements exist only for what is listed in §20: 1M nodes with 3, 4 and 5 workers (shared-memory
-  code) and older-code runs at 100K / 500K / 1M. **Not measured:** synthetic 20K, 250K, other densities,
-  2 / 6 / 8 workers at 1M, repeated runs. Several files in `benchmarks/results/` are empty (interrupted runs).
-* Speedups are modest (about 1.3x to 1.5x for PageRank at 1M); Degree Centrality is slower in parallel at every
-  measured size.
+  the review; run `python -m pytest` on Windows before submission to confirm there too.
+* Multi-core measurements exist only for what is listed in §20: 20K to 500K nodes (random, power_law and
+  community graphs) with 2 and 3 workers, and 2 to 6 workers for the 500K community graph. **Not measured:**
+  1M nodes, densities other than average degree 10, 8 workers, non-default chunk sizes.
+* Speedups are modest. PageRank, 500K nodes, community graph: multiprocessing is 1.4x to 1.7x faster on algorithm
+  time but 0.91x to 0.97x end-to-end. End-to-end results differ by structure: at 3 workers multiprocessing is 0.915x
+  (random), 1.021x (power_law) and 0.962x (community). power_law is the only measured PageRank configuration above 1,
+  by less than the run-to-run spread, so treat it as roughly break-even. Dask is slower than Sequential at every
+  measured size; Degree Centrality is slower in parallel at every measured size and worker count.
 * Chunks are balanced by node count, not edge count (load imbalance possible on
   heavily skewed graphs).
 * The graph, `contrib` vector and results are held in memory in each process;
@@ -503,73 +509,85 @@ skipped (never faked) if Dask or Member 5's package is not importable.
   come from a Windows 11 / Python 3.13 run on the project owner's machine; the provenance of `comparison.csv`
   is not recorded in the file), and any timing on a multi-core machine. Run the benchmark there before quoting speedups.
 * **Saved results**: `comparison.csv` (project root, three-way, one configuration per algorithm) and
-  `graph_analytics/benchmarks/results/` (Sequential vs Multiprocessing from a 1-core sandbox; see its README).
+  `graph_analytics/benchmarks/results/new/` (synthetic scaling runs, one folder per run; see §20).
   Timings depend on the machine; do not quote one machine's numbers as a general result.
 
 ## 20. Scalability benchmark on synthetic graphs (`benchmarks/scaling_benchmark.py`)
 
 `benchmark.py` works on the real 20K-node dataset only. `scaling_benchmark.py` generates a
-reproducible synthetic graph (`generate_synthetic_graph(n, avg_degree=10, seed=42)`, the same density as the
-real data) so the three modes can be compared from 20K up to 1M nodes.
+reproducible synthetic graph (`generate_synthetic_graph(n, avg_degree=10, seed=42)`, structure `random`,
+`power_law` or `community`) so the three modes can be compared on larger graphs.
 
 ### Methodology
 
 * **Identical input**: one graph per size is generated once and given to every mode; the SHA-256
   `graph_fingerprint` is stored in every CSV row. Sequential always runs first (baseline + reference).
-* **Three times per run**, defined the same way for both parallel modes:
-  * `init_s` – infrastructure: multiprocessing = Pool create + shutdown (paid on every call);
-    Dask = cluster create (paid once per worker count; close time goes to the JSON).
-  * `exec_*` – the algorithm with infrastructure up (CSR build, scatter/dispatch, compute, merge).
-    Dask runs on a warm cluster after an untimed warm-up.
-  * `total_*` – `init + exec`, the exact end-to-end cost from a cold start. **Use `speedup_total` for
-    like-for-like claims**; `speedup_exec` shows what the parallel mode could achieve if start-up were free.
-* **Known limitation**: under `spawn`, worker boot is asynchronous, so part of it lands in the first
-  dispatch and is counted in multiprocessing's `exec` (`boot_wait_est_s` [E] bounds it). Because the pool is
-  created inside each call, a warm-pool multiprocessing `exec` cannot be measured without changing the algorithm modules.
-* Median of `--repeats` runs (min/max of exec kept), `speedup = T_seq / T_mode`, `efficiency = speedup / workers`.
+* **Two measurements per configuration**, defined the same way for both parallel modes (full definitions in the
+  header of `benchmarks/scaling_benchmark.py`):
+  * **Cold** - a fresh Pool / Dask cluster is created, used once and closed inside the measurement:
+    `cold_startup_s`, `cold_exec_s`, `cold_shutdown_s`, `cold_total_s`. **Use `speedup_cold` for end-to-end,
+    like-for-like claims.**
+  * **Warm** - the workers already exist before the measured window: `warm_exec_median_s` (min / max also
+    stored), `warm_total_s`. `speedup_warm` shows what the parallel mode achieves if start-up were free.
+  * Sequential owns no resources, so its start-up / shutdown are blank and one set of repeats serves both.
+* Median of `--repeats`, `speedup = T_seq / T_mode` (below 1 = slower than Sequential), `efficiency = speedup / workers`.
 * Every row records max |difference| vs sequential (PageRank also requires the same iteration count; Degree
   Centrality also requires identical integer degrees) and `PASS`/`FAIL`.
-* Rows are written to the CSV as soon as they are measured, so an out-of-memory kill keeps finished work.
-  Existing output files are never overwritten (use a new `--output` or `--overwrite`).
-* Safety: `--dry-run` prints the plan and a **heuristic** peak-memory estimate (calibrated on one 100K-node
-  measurement, ~630 bytes/node for the graph at average degree 10); a size whose estimate exceeds ~85% of the
-  currently available RAM is skipped unless `--force`. Worker counts >= the physical core count need
-  `--allow-saturation`. Dask workers get 1 GB each by default (Member 5's setting); change with `--dask-memory-limit`.
+* Each run writes into its own new folder `results/new/scaling_<timestamp>/`, so nothing is overwritten. Rows are
+  written to the CSV as soon as they are measured, so an out-of-memory kill keeps finished work.
+* Safety: `--dry-run` prints the plan and a **heuristic** peak-memory estimate (~630 bytes/node for the graph at
+  average degree 10); a size whose estimate exceeds ~85 percent of the currently available RAM is skipped unless
+  `--force`. Worker counts >= the physical core count need `--allow-saturation`. Dask workers get 1 GB each by
+  default (Member 5's setting); change with `--dask-memory-limit`.
 
-### Commands (reference machine: Ryzen 7 7435HS, 8 cores / 16 threads, 8 GB RAM, Windows 11, Python 3.13)
+### Commands
 
 Run from the project root in a normal terminal (not inside Jupyter). Close browsers/IDEs for the large sizes.
-Check a plan first with `--dry-run` (prints the estimate, runs nothing).
+Check a plan first with `--dry-run` (prints the estimate, runs nothing). Results go to
+`graph_analytics/benchmarks/results/new/` by default; `--output-dir` changes the base directory.
 
 ```powershell
-# 20K nodes (seconds-minutes)
-python -m graph_analytics.benchmarks.scaling_benchmark --sizes 20000 --workers 2 4 6 --repeats 3 --output graph_analytics/benchmarks/results/scaling_20k
+# plan only
+python -m graph_analytics.benchmarks.scaling_benchmark --sizes 500000 --workers 2 3 4 5 6 --structure community --repeats 5 --dry-run
 
-# 100K nodes
-python -m graph_analytics.benchmarks.scaling_benchmark --sizes 100000 --workers 2 4 6 --repeats 3 --output graph_analytics/benchmarks/results/scaling_100k
+# examples (the kinds of runs that were retained)
+python -m graph_analytics.benchmarks.scaling_benchmark --sizes 20000 --workers 2 3 --repeats 5
+python -m graph_analytics.benchmarks.scaling_benchmark --sizes 250000 --workers 2 3 --structure power_law --repeats 5
+python -m graph_analytics.benchmarks.scaling_benchmark --sizes 500000 --workers 2 3 4 5 6 --structure community --repeats 5
 
-# 250K nodes
-python -m graph_analytics.benchmarks.scaling_benchmark --sizes 250000 --workers 2 4 6 --repeats 3 --output graph_analytics/benchmarks/results/scaling_250k
-
-# 500K nodes (fewer repeats; check --dry-run first)
-python -m graph_analytics.benchmarks.scaling_benchmark --sizes 500000 --workers 2 4 6 --repeats 2 --output graph_analytics/benchmarks/results/scaling_500k
-
-# 1M nodes: only if the dry-run allows it (else add --force knowingly); fewest workers first
-python -m graph_analytics.benchmarks.scaling_benchmark --sizes 1000000 --workers 2 --repeats 1 --dry-run
-python -m graph_analytics.benchmarks.scaling_benchmark --sizes 1000000 --workers 2 --repeats 1 --output graph_analytics/benchmarks/results/scaling_1m_w2
-python -m graph_analytics.benchmarks.scaling_benchmark --sizes 1000000 --workers 4 --repeats 1 --output graph_analytics/benchmarks/results/scaling_1m_w4
+# only one parallel mode / one algorithm / chunk-size sweep (Sequential always runs as the baseline)
+python -m graph_analytics.benchmarks.scaling_benchmark --sizes 100000 --workers 4 --modes multiprocessing
+python -m graph_analytics.benchmarks.scaling_benchmark --sizes 100000 --workers 4 --algorithms pagerank --chunk-sizes auto 5000 25000
 
 # 8 workers = every physical core: only deliberately, nothing else running
-python -m graph_analytics.benchmarks.scaling_benchmark --sizes 100000 --workers 8 --allow-saturation --output graph_analytics/benchmarks/results/scaling_100k_w8
-
-# Only one parallel mode / one algorithm / chunk-size sweep (Sequential always runs as the baseline)
-python -m graph_analytics.benchmarks.scaling_benchmark --sizes 100000 --workers 4 --modes multiprocessing --output graph_analytics/benchmarks/results/scaling_100k_mp
-python -m graph_analytics.benchmarks.scaling_benchmark --sizes 100000 --workers 4 --algorithms pagerank --chunk-sizes auto 5000 25000 --output graph_analytics/benchmarks/results/scaling_100k_chunks
+python -m graph_analytics.benchmarks.scaling_benchmark --sizes 100000 --workers 8 --allow-saturation
 ```
 
-Outputs (per `--output PREFIX`): `PREFIX.csv` (one row per algorithm/mode/workers/chunk; columns listed in
-`scaling_benchmark.COLUMNS`) and `PREFIX.json` (system info, arguments, graph sizes + fingerprints, Dask cluster
-create/close times). The notebook's section 12 loads every `results/scaling_*.csv` and plots them.
+Outputs (one folder per run): `scaling_results.csv` (one row per algorithm / mode / workers / chunk; columns in
+`scaling_benchmark.COLUMNS`), `scaling_metadata.json` (system info, arguments, graph sizes + fingerprints, Dask
+cluster / pool create and close times), and the generated `scaling_summary.md` and `scaling_comparison.md`.
+
+### Retained results (what was actually measured)
+
+13 runs from 2026-12-02, all in `benchmarks/results/new/`:
+
+| Nodes | Structure | Workers | Repeats |
+|---|---|---|---|
+| 20,000 | random | 2, 3 | 5 (one earlier PageRank run: 1) |
+| 50,000 / 100,000 | random | 2, 3 | 5 |
+| 250,000 / 500,000 | random, power_law, community | 2, 3 | 5 |
+| 500,000 | community | 2, 3, 4, 5, 6 | 5 |
+
+Average degree 10, seed 42, Degree Centrality and PageRank in all three modes; 122 result rows, all `PASS` (max
+absolute difference 0.0). **Not measured:** 1,000,000 nodes, densities other than 10, 8 workers, non-default chunk
+sizes. `benchmarks/results/summary.csv` combines all runs (`role` = `primary` for the latest run with the most
+repeats of each size / structure / algorithm, `earlier` otherwise); `benchmarks/results/BENCHMARK_REPORT.md`
+analyses the primary runs, and section 12 of the notebook plots them (`load_new_results()` reads the run folders
+directly). Headline (PageRank, 500K nodes, community graph): multiprocessing speedup_warm 1.36 to 1.70 but
+speedup_cold 0.91 to 0.97; Dask speedup_warm 0.75 to 0.81 and speedup_cold 0.39 to 0.44 (Dask cluster start-up about 1.3 to 1.6 s).
+Other structures at 500K nodes, 3 workers: multiprocessing speedup_cold is 0.915 (random), 1.021 (power_law) and 0.962
+(community); power_law is the only measured PageRank configuration above 1 (see the report, section 6).
+Degree Centrality: parallel slower in all measured cases.
 
 ## 21. Which module is canonical (loader and parallel helpers)
 
@@ -591,36 +609,6 @@ stay aliases).
   (3,000 nodes, 2 workers, 1 repeat, all three modes) produced identical results in all modes.
 * The 1-core sandbox timings are not meaningful for speedup; the speedup figures quoted in §20 come from the
   project laptop. Not run anywhere: the configurations listed as "not measured" in §20.
-
-## 20. Scaling results and report (what was actually measured)
-
-Generate the charts, `summary.csv` and `BENCHMARK_REPORT.md` from the result files (reads only existing CSVs,
-never runs a benchmark):
-
-```
-python -m graph_analytics.benchmarks.make_report
-```
-
-Benchmark commands used on the laptop (run from the project root, one at a time, with other programs closed;
-use a NEW `--output` name every time because existing results are never overwritten):
-
-```
-python -m graph_analytics.benchmarks.scaling_benchmark --sizes 1000000 --workers 4 --repeats 1 --force --output graph_analytics/benchmarks/results/scaling_1m_w4_shm
-```
-
-| Executed | Workers | Code version |
-|---|---|---|
-| 100,000 nodes | 2 | before shared memory |
-| 500,000 nodes | 2 | before shared memory |
-| 1,000,000 nodes | 3 | before and after shared memory |
-| 1,000,000 nodes | 4, 5 | after shared memory |
-
-All runs: random graph, average degree 10, seed 42, `repeats = 1`, 0 correctness failures. **Not measured:**
-20K synthetic, 250K, densities other than 10, 2 / 6 / 8 workers at 1M, repeated runs (limited by about 1 to 2 GB
-free RAM). Headline (PageRank, 1M nodes, after shared memory): multiprocessing speedup_total 1.31 / 1.49 / 1.40 at
-3 / 4 / 5 workers; Dask speedup_exec 1.22 to 1.35 but speedup_total 0.77 to 0.82 (cluster start-up about 1.9 s).
-Degree Centrality: parallel slower in all measured cases. Details, charts and limitations:
-`graph_analytics/benchmarks/results/BENCHMARK_REPORT.md` (charts in `results/charts/`).
 
 ---
 

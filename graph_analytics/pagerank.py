@@ -81,6 +81,7 @@ except ImportError:  # pragma: no cover - exercised only on machines without Num
 from ._parallel_utils import (
     make_ranges,
     managed_pool,
+    pool_scope,
     pickle_cost,
     require_finite_number,
     require_graph,
@@ -374,7 +375,7 @@ def _pagerank_task(task):
 
 
 def _pagerank_mp_shared(graph, damping, max_iterations, tolerance, num_processes, chunk_size,
-                        measure_overhead, start) -> PageRankResult:
+                        measure_overhead, start, pool=None) -> PageRankResult:
     """Shared-memory multiprocessing PageRank (NumPy kernel). Same numbers as the pickled version."""
     from ._shared import SharedGraphBuffers
     np = _np
@@ -391,7 +392,7 @@ def _pagerank_mp_shared(graph, damping, max_iterations, tolerance, num_processes
     contrib = out = None
 
     # The worker processes boot (interpreter + NumPy import) WHILE the parent builds the CSR below.
-    with managed_pool(workers, _warm_worker, (), stats=measured) as pool:
+    with pool_scope(workers, _warm_worker, (), stats=measured, pool=pool) as active_pool:
         try:
             t = time.perf_counter()
             csr, inv_degree, dangling = _setup(graph)
@@ -415,7 +416,7 @@ def _pagerank_mp_shared(graph, damping, max_iterations, tolerance, num_processes
                 t1 = time.perf_counter()
 
                 # Barrier: returns only when EVERY chunk of this iteration is done.
-                results = pool.map(shared_rank_task, tasks, chunksize=1)
+                results = active_pool.map(shared_rank_task, tasks, chunksize=1)
                 t2 = time.perf_counter()
 
                 final_diff = float(np.abs(out - cur).sum())
@@ -492,6 +493,7 @@ def pagerank_multiprocessing(
     chunk_size: Optional[int] = None,
     measure_overhead: bool = False,
     use_shared_memory: Optional[bool] = None,
+    pool=None,
 ) -> PageRankResult:
     """
     Standard PageRank with a per-iteration synchronised ``spawn`` Pool
@@ -507,6 +509,11 @@ def pagerank_multiprocessing(
     ``use_shared_memory``: ``None`` (default) -> graph and score vectors live in
     ``multiprocessing.shared_memory`` whenever the NumPy kernel is active (nothing big is pickled;
     see ``_shared.py``); ``False`` forces the original pickling design. The scores are identical.
+
+    ``pool``: optional existing Pool owned by the CALLER (Warm Run). It is used as-is, never closed
+    here, and ``execution_time_seconds`` then excludes pool creation/shutdown. Only the shared-memory
+    design can reuse a pool (the pickling design ships the graph through the pool initializer), so
+    ``pool`` together with ``use_shared_memory=False`` - or without NumPy / shared memory - raises.
     """
     require_graph(graph)
     damping, max_iterations, tolerance = _validate_pagerank_params(damping, max_iterations, tolerance)
@@ -517,9 +524,13 @@ def pagerank_multiprocessing(
         return _empty_result("multiprocessing", damping, max_iterations, tolerance, num_processes, start)
 
     from ._shared import shared_memory_available
-    if _np is not None and use_shared_memory is not False and shared_memory_available():
+    can_share = _np is not None and use_shared_memory is not False and shared_memory_available()
+    if pool is not None and not can_share:
+        raise RuntimeError("pool= can only be reused by the shared-memory design (needs NumPy, working "
+                           "multiprocessing.shared_memory and use_shared_memory != False)")
+    if can_share:
         return _pagerank_mp_shared(graph, damping, max_iterations, tolerance, num_processes, chunk_size,
-                                   measure_overhead, start)
+                                   measure_overhead, start, pool=pool)
 
     measured: Dict[str, float] = {}
     t = time.perf_counter()

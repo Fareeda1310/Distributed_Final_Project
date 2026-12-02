@@ -194,9 +194,8 @@ class TestScalingBenchmarkCli:
         return importlib.import_module("graph_analytics.benchmarks.scaling_benchmark")
 
     def test_dry_run_writes_nothing_and_returns_zero(self, sb, tmp_path, capsys):
-        prefix = tmp_path / "dry"
         code = sb.main(["--sizes", "20000", "1000000", "--workers", "2", "--allow-saturation",
-                        "--dry-run", "--output", str(prefix)])
+                        "--dry-run", "--output-dir", str(tmp_path)])
         assert code == 0
         assert "nothing generated or executed" in capsys.readouterr().out
         assert not list(tmp_path.iterdir())
@@ -220,11 +219,11 @@ class TestScalingBenchmarkCli:
 
     def test_tiny_sequential_vs_multiprocessing_run(self, sb, tmp_path):
         import csv
-        prefix = tmp_path / "tiny"
         code = sb.main(["--sizes", "300", "--workers", "2", "--repeats", "1", "--modes", "multiprocessing",
-                        "--allow-saturation", "--output", str(prefix)])
+                        "--allow-saturation", "--output-dir", str(tmp_path)])
         assert code == 0
-        rows = list(csv.DictReader(open(prefix.with_suffix(".csv"), encoding="utf-8")))
+        (run_dir,) = list(tmp_path.glob("scaling_*"))                # one fresh folder per run
+        rows = list(csv.DictReader(open(run_dir / "scaling_results.csv", encoding="utf-8")))
         assert {(r["algorithm"], r["mode"]) for r in rows} == {
             ("degree", "sequential"), ("degree", "multiprocessing"),
             ("pagerank", "sequential"), ("pagerank", "multiprocessing")}
@@ -232,6 +231,6 @@ class TestScalingBenchmarkCli:
         assert len({r["fingerprint"] for r in rows}) == 1           # identical input for every mode
         assert list(rows[0]) == sb.COLUMNS
         mp = [r for r in rows if r["mode"] == "multiprocessing"]
-        for r in mp:   # total = init + exec (medians of a single run here)
-            assert float(r["total_median_s"]) == pytest.approx(float(r["init_s"]) + float(r["exec_median_s"]), rel=1e-6)
-        assert prefix.with_suffix(".json").exists()
+        for r in mp:   # cold total covers start-up + algorithm + shutdown, so it is at least the algorithm time
+            assert float(r["cold_total_s"]) >= float(r["cold_exec_s"]) > 0
+        assert (run_dir / "scaling_metadata.json").exists()

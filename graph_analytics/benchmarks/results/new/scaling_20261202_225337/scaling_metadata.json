@@ -1,0 +1,206 @@
+{
+  "system": {
+    "python": "3.13.0",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "machine": "AMD64",
+    "logical_cpus": 16,
+    "kernel": "numpy",
+    "physical_cpus": 8,
+    "ram_total_gb": 7.82,
+    "ram_available_gb": 2.19,
+    "numpy": "2.4.0rc1",
+    "dask": "2026.11.0",
+    "distributed": "2026.11.0"
+  },
+  "args": {
+    "sizes": [
+      500000
+    ],
+    "avg_degree": 10.0,
+    "structure": "community",
+    "seed": 42,
+    "algorithms": [
+      "degree",
+      "pagerank"
+    ],
+    "modes": [
+      "multiprocessing",
+      "dask"
+    ],
+    "workers": [
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "chunk_sizes": [
+      null
+    ],
+    "repeats": 5,
+    "damping": 0.85,
+    "max_iterations": 100,
+    "tolerance": 1e-06,
+    "dask_memory_limit": "1GB",
+    "ready_timeout": 60.0,
+    "output_dir": "D:\\dis_project\\Distributed_Final_Project\\graph_analytics\\benchmarks\\results\\new",
+    "output": null,
+    "dry_run": false,
+    "force": true,
+    "allow_saturation": false
+  },
+  "started": "2026-12-02T22:53:37.635387",
+  "sizes": [
+    {
+      "nodes": 500000,
+      "edges": 2500000,
+      "graph_gen_s": 4.387075300008291,
+      "fingerprint": "75633a54dd8f34c93e0545fc5e75e827b2bc829ccb045c5dc36df6dfc04f0bfa"
+    }
+  ],
+  "warm_sessions": [
+    {
+      "algorithm": "degree",
+      "mode": "multiprocessing",
+      "workers": 2,
+      "create_s": 0.4876323999778833,
+      "close_s": 0.025281200010795146
+    },
+    {
+      "algorithm": "degree",
+      "mode": "multiprocessing",
+      "workers": 3,
+      "create_s": 0.5020552999922074,
+      "close_s": 0.03283500001998618
+    },
+    {
+      "algorithm": "degree",
+      "mode": "multiprocessing",
+      "workers": 4,
+      "create_s": 0.5148055999889039,
+      "close_s": 0.04061389999696985
+    },
+    {
+      "algorithm": "degree",
+      "mode": "multiprocessing",
+      "workers": 5,
+      "create_s": 0.5308312999841291,
+      "close_s": 0.05009030000655912
+    },
+    {
+      "algorithm": "degree",
+      "mode": "multiprocessing",
+      "workers": 6,
+      "create_s": 0.5676527000032365,
+      "close_s": 0.05461490000016056
+    },
+    {
+      "algorithm": "degree",
+      "mode": "dask",
+      "workers": 2,
+      "create_s": 1.2807230000034906,
+      "close_s": 0.12360309998621233
+    },
+    {
+      "algorithm": "degree",
+      "mode": "dask",
+      "workers": 3,
+      "create_s": 1.287524499988649,
+      "close_s": 0.21372729999711737
+    },
+    {
+      "algorithm": "degree",
+      "mode": "dask",
+      "workers": 4,
+      "create_s": 1.4247821999888401,
+      "close_s": 0.2376802999933716
+    },
+    {
+      "algorithm": "degree",
+      "mode": "dask",
+      "workers": 5,
+      "create_s": 1.5135836999979801,
+      "close_s": 0.26754990001791157
+    },
+    {
+      "algorithm": "degree",
+      "mode": "dask",
+      "workers": 6,
+      "create_s": 1.5495327999815345,
+      "close_s": 0.2304936999862548
+    },
+    {
+      "algorithm": "pagerank",
+      "mode": "multiprocessing",
+      "workers": 2,
+      "create_s": 0.4683982999995351,
+      "close_s": 0.03041730000404641
+    },
+    {
+      "algorithm": "pagerank",
+      "mode": "multiprocessing",
+      "workers": 3,
+      "create_s": 0.4938075999962166,
+      "close_s": 0.038436700007878244
+    },
+    {
+      "algorithm": "pagerank",
+      "mode": "multiprocessing",
+      "workers": 4,
+      "create_s": 0.5186274999869056,
+      "close_s": 0.04170880001038313
+    },
+    {
+      "algorithm": "pagerank",
+      "mode": "multiprocessing",
+      "workers": 5,
+      "create_s": 0.5268968000018504,
+      "close_s": 0.050855299981776625
+    },
+    {
+      "algorithm": "pagerank",
+      "mode": "multiprocessing",
+      "workers": 6,
+      "create_s": 0.5391423999972176,
+      "close_s": 0.06030469998950139
+    },
+    {
+      "algorithm": "pagerank",
+      "mode": "dask",
+      "workers": 2,
+      "create_s": 1.2346287000109442,
+      "close_s": 0.12187239999184385
+    },
+    {
+      "algorithm": "pagerank",
+      "mode": "dask",
+      "workers": 3,
+      "create_s": 1.2972024000191595,
+      "close_s": 0.14870299998437986
+    },
+    {
+      "algorithm": "pagerank",
+      "mode": "dask",
+      "workers": 4,
+      "create_s": 1.4379101999802515,
+      "close_s": 0.1816998000140302
+    },
+    {
+      "algorithm": "pagerank",
+      "mode": "dask",
+      "workers": 5,
+      "create_s": 1.4843722000077832,
+      "close_s": 0.19348829999216832
+    },
+    {
+      "algorithm": "pagerank",
+      "mode": "dask",
+      "workers": 6,
+      "create_s": 1.549180800007889,
+      "close_s": 0.21499629999743775
+    }
+  ],
+  "skipped_sizes": [],
+  "problems": [],
+  "finished": "2026-12-02T23:02:18.746871"
+}
