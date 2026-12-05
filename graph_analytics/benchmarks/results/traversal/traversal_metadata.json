@@ -1,0 +1,59 @@
+{
+  "timestamp_utc": "2026-12-04T22:07:38.626920+00:00",
+  "os": "Windows-10-10.0.19045-SP0",
+  "python_version": "3.14.0",
+  "cpu_count_logical": 8,
+  "command": "D:\\Distributed_Final_Project\\graph_analytics\\benchmarks\\traversal_benchmark.py",
+  "args": {
+    "workers": 2,
+    "seed": 42,
+    "bfs_sources": 100,
+    "sp_pairs": 5000,
+    "quick": false
+  },
+  "cluster_timings": {
+    "cluster_create_seconds": 2.655562,
+    "cluster_close_seconds": 0.15288,
+    "cluster_lifecycle_seconds": 2.808442
+  },
+  "warm_pool_timings": [
+    {
+      "graph_label": "500_d0.05",
+      "pool_create_seconds": 1.535659,
+      "pool_shutdown_seconds": 0.092068
+    },
+    {
+      "graph_label": "500_d0.2",
+      "pool_create_seconds": 1.50821,
+      "pool_shutdown_seconds": 0.10212
+    },
+    {
+      "graph_label": "2000_d0.02",
+      "pool_create_seconds": 1.757087,
+      "pool_shutdown_seconds": 0.149438
+    }
+  ],
+  "graphs": [
+    {
+      "graph_label": "500_d0.05",
+      "num_nodes": 500,
+      "num_edges": 6237,
+      "density": 0.05,
+      "fingerprint": "89bad376fc3269bf840b123069eb2e074f2aa7dc203a60badbc9b81c9dfaacfd"
+    },
+    {
+      "graph_label": "500_d0.2",
+      "num_nodes": 500,
+      "num_edges": 24950,
+      "density": 0.2,
+      "fingerprint": "aea3d954c7a6f3e50689085b234b2c82747c49e6bfb3b0de01283195fb834c04"
+    },
+    {
+      "graph_label": "2000_d0.02",
+      "num_nodes": 2000,
+      "num_edges": 39980,
+      "density": 0.02,
+      "fingerprint": "438bd0361de2e2804644553c0f9280a5f9890298692bf0bab87c52e57b59188a"
+    }
+  ]
+}

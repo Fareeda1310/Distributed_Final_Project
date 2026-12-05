@@ -612,7 +612,7 @@ stay aliases).
 
 ---
 
-## 21. Graph Traversal Engine — Member 2 (BFS & Shortest Path)
+## 22. Graph Traversal Engine — Member 2 (BFS & Shortest Path)
 
 Implemented in `graph_analytics/traversal.py` and `graph_analytics/graph_builder.py` (`generate_graph`), integrated into `graph_analytics/__init__.py` and compatible with `performance.adapters.record_from_graph_result`.
 
@@ -621,43 +621,62 @@ Implemented in `graph_analytics/traversal.py` and `graph_analytics/graph_builder
 | BFS (multi-source) | `bfs_sequential` | `bfs_multiprocessing` | `bfs_dask` |
 | Shortest Path (multi-pair) | `shortest_path_sequential` | `shortest_path_multiprocessing` | `shortest_path_dask` |
 
-* **Graph generator (`generate_graph`)**: builds reproducible seeded undirected `GraphData` instances for configurable `num_nodes` and `density` in `[0.0, 1.0]`.
-* **Parallel & distributed decomposition**: splits `sources` / `pairs` into chunks using `make_ranges` / `chunk_ranges`. In `multiprocessing`, the graph is sent once per worker via `_init_worker`; in Dask, the graph is scattered once via `client.scatter(..., broadcast=True)` and tasks run on Member 5's `distributed_infrastructure` (`submit_task` / `gather_results`).
-* **Result objects**: `BFSResult` and `ShortestPathResult` expose `mode`, `num_processes`, `execution_time_seconds`, `chunk_size`, and `num_chunks` for `performance.record_from_graph_result`.
-* **Tests**: `python -m pytest graph_analytics/tests/test_traversal.py -v` (8 tests verifying graph generation, deterministic single-source/pair paths, 3-mode equivalence, and performance adapter integration).
+* **Graph generator (`generate_graph`)**: builds reproducible seeded undirected `GraphData` instances (1-based IDs) for configurable `num_nodes` and `density` in `[0.0, 1.0]`.
+* **Parallel & distributed decomposition**: splits deduplicated `sources` / `pairs` into chunks using `make_ranges` / `chunk_ranges`. In `multiprocessing`, the graph is sent once per worker via `_init_worker` (and supports caller-owned warm `pool=...`); in Dask, `traversal.py` lazily loads `distributed_infrastructure` directly (no private imports from `dask_analytics.py`), scatters the graph once via `client.scatter(..., broadcast=True)`, and executes tasks via `submit_task` / `gather_results`.
+* **Result objects & overhead**: `BFSResult` and `ShortestPathResult` expose `mode`, `num_processes`, `execution_time_seconds`, `chunk_size`, `num_chunks`, and `overhead` (`measured` worker compute sums, `scatter_graph_seconds`, `pool_create/shutdown`, optional `pickle_cost` payloads; `estimated` `communication_overhead_seconds`, `worker_utilization`, `exec_only_seconds`, `total_wall_seconds`).
+* **Tests**: `python -m pytest graph_analytics/tests/test_traversal.py -v` (verifies `generate_graph`, `require_graph`, independent reference BFS/SP oracle, disconnected/unknown-node edge cases, duplicate deduplication, overhead metrics, warm pool reuse, real dataset sample, performance adapter, and `ExperimentManager` integration).
 
-### Measured Benchmark Results (BFS & Shortest Path)
+### Reproducible Benchmark (`traversal_benchmark.py`)
 
-Measured on Windows (Python 3.14), `seed=42`, 2 workers (`multiprocessing` creates/closes its `spawn` pool per call; Dask reuses one pre-started `LocalCluster` via `create_cluster(n_workers=2)`), using `performance.profile_call` and `performance.analysis.build_comparison`.
+Run from the project root:
+
+```powershell
+python -m graph_analytics.benchmarks.traversal_benchmark
+```
+
+Outputs are saved to `graph_analytics/benchmarks/results/traversal/traversal_results.csv` and `traversal_metadata.json`.
+Measured on `Windows-10-10.0.19045-SP0` (Python `3.14.0`, 8 logical CPUs), `seed=42`, `workers=2`. Every graph uses the exact same `graph_fingerprint`:
+* `500_d0.05` (500 nodes, 6,237 edges): `89bad376fc3269bf840b123069eb2e074f2aa7dc203a60badbc9b81c9dfaacfd`
+* `500_d0.2` (500 nodes, 24,950 edges): `aea3d954c7a6f3e50689085b234b2c82747c49e6bfb3b0de01283195fb834c04`
+* `2000_d0.02` (2,000 nodes, 39,980 edges): `438bd0361de2e2804644553c0f9280a5f9890298692bf0bab87c52e57b59188a`
+
+To compare `multiprocessing` and `distributed` (Dask) fairly (like-for-like), the benchmark reports **both** `exec_only` (warm execution excluding process/cluster start-up) and `total_wall` (cold execution including `init` start-up + shutdown; Dask `LocalCluster` lifecycle = `2.655562 + 0.152880 = 2.808442 s`).
 
 #### BFS (100 source nodes)
 
-| Graph (`nodes_density`) | Mode | Workers | Time (s) | Speedup | Efficiency | Peak RAM (MB) | 3-way match |
-|---|---|---:|---:|---:|---:|---:|---|
-| `500_d0.05` | sequential | 1 | 0.088759 | 1.000 | 1.000 | 251.01 | Yes |
-| `500_d0.05` | multiprocessing | 2 | 0.630773 | 0.141 | 0.070 | 292.66 | Yes |
-| `500_d0.05` | distributed (Dask) | 2 | 0.191032 | 0.465 | 0.232 | 264.93 | Yes |
-| `500_d0.2` | sequential | 1 | 0.400538 | 1.000 | 1.000 | 275.16 | Yes |
-| `500_d0.2` | multiprocessing | 2 | 0.849422 | 0.472 | 0.236 | 334.45 | Yes |
-| `500_d0.2` | distributed (Dask) | 2 | 0.257671 | 1.554 | 0.777 | 293.39 | Yes |
-| `2000_d0.02` | sequential | 1 | 0.804286 | 1.000 | 1.000 | 293.70 | Yes |
-| `2000_d0.02` | multiprocessing | 2 | 1.042145 | 0.772 | 0.386 | 372.53 | Yes |
-| `2000_d0.02` | distributed (Dask) | 2 | 0.520686 | 1.545 | 0.772 | 344.06 | Yes |
+| Graph | Mode | Workers | Exec Only (s) | Init (s) | Total Wall (s) | Speedup (Exec / Total) | Eff (Exec) | Comm Overhead (s) | Worker Util | Peak RAM (MB) | 3-way match |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `500_d0.05` | sequential | 1 | 0.081572 | 0.000000 | 0.081572 | 1.000 / 1.000 | 1.000 | 0.000000 | — | 297.04 | PASS |
+| `500_d0.05` | multiprocessing_cold | 2 | 0.057971 | 1.704507 | 1.762478 | 1.407 / 0.046 | 0.704 | 0.005631 | 0.785 | 386.99 | PASS |
+| `500_d0.05` | multiprocessing_warm | 2 | 0.044245 | 0.000000 | 0.044245 | 1.844 / 1.844 | 0.922 | 0.006258 | 0.841 | 301.92 | PASS |
+| `500_d0.05` | distributed | 2 | 0.438641 | 2.808442 | 3.247083 | 0.186 / 0.025 | 0.093 | 0.396446 | 0.094 | 311.89 | PASS |
+| `500_d0.2` | sequential | 1 | 0.368201 | 0.000000 | 0.368201 | 1.000 / 1.000 | 1.000 | 0.000000 | — | 345.83 | PASS |
+| `500_d0.2` | multiprocessing_cold | 2 | 0.180474 | 1.620851 | 1.801326 | 2.040 / 0.204 | 1.020 | 0.019982 | 0.841 | 448.32 | PASS |
+| `500_d0.2` | multiprocessing_warm | 2 | 0.161728 | 0.000000 | 0.161728 | 2.277 / 2.277 | 1.138 | 0.005080 | 0.915 | 347.84 | PASS |
+| `500_d0.2` | distributed | 2 | 0.331749 | 2.808442 | 3.140191 | 1.110 / 0.117 | 0.555 | 0.124731 | 0.618 | 364.41 | PASS |
+| `2000_d0.02` | sequential | 1 | 0.836304 | 0.000000 | 0.836304 | 1.000 / 1.000 | 1.000 | 0.000000 | — | 383.79 | PASS |
+| `2000_d0.02` | multiprocessing_cold | 2 | 0.349444 | 1.728189 | 2.077633 | 2.393 / 0.403 | 1.197 | 0.028784 | 0.917 | 506.50 | PASS |
+| `2000_d0.02` | multiprocessing_warm | 2 | 0.381422 | 0.000000 | 0.381422 | 2.193 / 2.193 | 1.096 | 0.030527 | 0.892 | 400.98 | PASS |
+| `2000_d0.02` | distributed | 2 | 0.522097 | 2.808442 | 3.330539 | 1.602 / 0.251 | 0.801 | 0.191080 | 0.628 | 439.50 | PASS |
 
-#### Shortest Path (200 random `(source, target)` pairs)
+#### Shortest Path (5,000 unique `(source, target)` pairs)
 
-| Graph (`nodes_density`) | Mode | Workers | Time (s) | Speedup | Efficiency | Peak RAM (MB) | 3-way match |
-|---|---|---:|---:|---:|---:|---:|---|
-| `500_d0.05` | sequential | 1 | 0.001294 | 1.000 | 1.000 | 249.90 | Yes |
-| `500_d0.05` | multiprocessing | 2 | 0.884585 | 0.001 | 0.001 | 309.87 | Yes |
-| `500_d0.05` | distributed (Dask) | 2 | 0.102968 | 0.013 | 0.006 | 258.18 | Yes |
-| `500_d0.2` | sequential | 1 | 0.002094 | 1.000 | 1.000 | 266.45 | Yes |
-| `500_d0.2` | multiprocessing | 2 | 0.892467 | 0.002 | 0.001 | 344.72 | Yes |
-| `500_d0.2` | distributed (Dask) | 2 | 0.130873 | 0.016 | 0.008 | 281.34 | Yes |
-| `2000_d0.02` | sequential | 1 | 0.001229 | 1.000 | 1.000 | 281.06 | Yes |
-| `2000_d0.02` | multiprocessing | 2 | 0.986812 | 0.001 | 0.001 | 358.46 | Yes |
-| `2000_d0.02` | distributed (Dask) | 2 | 0.132470 | 0.009 | 0.005 | 306.95 | Yes |
+| Graph | Mode | Workers | Exec Only (s) | Init (s) | Total Wall (s) | Speedup (Exec / Total) | Eff (Exec) | Comm Overhead (s) | Worker Util | Peak RAM (MB) | 3-way match |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `500_d0.05` | sequential | 1 | 0.026864 | 0.000000 | 0.026864 | 1.000 / 1.000 | 1.000 | 0.000000 | — | 313.27 | PASS |
+| `500_d0.05` | multiprocessing_cold | 2 | 0.044599 | 2.004414 | 2.049013 | 0.602 / 0.013 | 0.301 | 0.027681 | 0.336 | 401.14 | PASS |
+| `500_d0.05` | multiprocessing_warm | 2 | 0.025921 | 0.000000 | 0.025921 | 1.036 / 1.036 | 0.518 | 0.007549 | 0.648 | 317.47 | PASS |
+| `500_d0.05` | distributed | 2 | 0.146466 | 2.808442 | 2.954908 | 0.183 / 0.009 | 0.092 | 0.121538 | 0.141 | 323.21 | PASS |
+| `500_d0.2` | sequential | 1 | 0.091608 | 0.000000 | 0.091608 | 1.000 / 1.000 | 1.000 | 0.000000 | — | 361.27 | PASS |
+| `500_d0.2` | multiprocessing_cold | 2 | 0.073302 | 1.923954 | 1.997256 | 1.250 / 0.046 | 0.625 | 0.032399 | 0.518 | 454.88 | PASS |
+| `500_d0.2` | multiprocessing_warm | 2 | 0.050823 | 0.000000 | 0.050823 | 1.803 / 1.803 | 0.901 | 0.004852 | 0.812 | 355.17 | PASS |
+| `500_d0.2` | distributed | 2 | 0.217868 | 2.808442 | 3.026310 | 0.421 / 0.030 | 0.210 | 0.158473 | 0.265 | 366.98 | PASS |
+| `2000_d0.02` | sequential | 1 | 0.055145 | 0.000000 | 0.055145 | 1.000 / 1.000 | 1.000 | 0.000000 | — | 412.46 | PASS |
+| `2000_d0.02` | multiprocessing_cold | 2 | 0.033900 | 1.651855 | 1.685755 | 1.627 / 0.033 | 0.813 | 0.013124 | 0.580 | 528.27 | PASS |
+| `2000_d0.02` | multiprocessing_warm | 2 | 0.026588 | 0.000000 | 0.026588 | 2.074 / 2.074 | 1.037 | 0.006508 | 0.733 | 413.74 | PASS |
+| `2000_d0.02` | distributed | 2 | 0.178633 | 2.808442 | 2.987075 | 0.309 / 0.019 | 0.154 | 0.158298 | 0.106 | 437.52 | PASS |
 
 * **Key observations**:
-  * In **BFS**, small sparse runs (`500_d0.05`, 0.089 s sequential) are dominated by worker/communication overhead, whereas denser (`500_d0.2`) and larger (`2000_d0.02`) graphs achieve ~**1.55x speedup** (~77% efficiency) on 2 pre-warmed Dask workers; `multiprocessing` still pays per-call `spawn` pool startup (~0.5–0.8 s) on these sizes.
-  * In **Shortest Path**, early termination on reaching `target` makes 200 pairs finish in 1–2 ms sequentially, so parallel dispatch/pickling overhead dominates at this pair count while confirming 100% result equivalence across all three modes.
+  * **Like-for-like comparison (`exec_only` vs `total_wall`)**: When process/cluster start-up is separated from computation, `multiprocessing` is faster than Dask in both `exec_only` and `total_wall` across all 6 configurations, because Dask pays per-call `scatter_graph` (`0.030–0.121 s`) and scheduler/RPC communication overhead (`0.122–0.396 s`).
+  * **BFS**: On `2000_d0.02`, `exec_only` achieves **2.19x** (`multiprocessing_warm`, 89.2% worker utilization) and **1.60x** (`distributed`, 62.8% worker utilization). Cold end-to-end runs remain slower than sequential (`0.40x` and `0.25x`) because `spawn` pool (`1.73 s`) and Dask cluster (`2.81 s`) startup dominate a sub-second compute phase.
+  * **Shortest Path (5,000 pairs)**: Early termination on reaching `target` keeps sequential execution fast (`0.027–0.092 s`). Warm `multiprocessing` speeds up `500_d0.2` (**1.80x**, 81.2% utilization) and `2000_d0.02` (**2.07x**, 73.3% utilization), whereas Dask (`0.146–0.218 s` `exec_only`) remains overhead-bound (`10.6–26.5%` worker utilization). Every configuration passed 3-way output equivalence (`PASS`).

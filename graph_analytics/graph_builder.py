@@ -472,24 +472,60 @@ def graph_fingerprint(graph: GraphData) -> str:
 
 
 def generate_graph(num_nodes: int, density: float = 0.2, seed: Optional[int] = None) -> GraphData:
-    if num_nodes < 0 or not (0.0 <= density <= 1.0):
-        raise ValueError("Enter a valid input")
-    rng = random.Random(seed)
+    """
+    Build a reproducible seeded undirected ``GraphData`` with 1-based node IDs ``1..num_nodes``.
+
+    Parameters
+    ----------
+    num_nodes : int >= 0
+    density   : float in ``[0.0, 1.0]`` (fraction of possible undirected edges)
+    seed      : optional RNG seed for reproducibility
+
+    Note: constant ``density`` implies O(N^2) edges for large N; for large sparse
+    graphs with a target average degree, prefer :func:`generate_synthetic_graph`.
+    """
+    num_nodes = _int_arg("num_nodes", num_nodes, minimum=0)
+    density = _real_arg("density", density)
+    if not (0.0 <= density <= 1.0):
+        raise ValueError(f"density must be in [0, 1], got {density}")
+
     node_ids = list(range(1, num_nodes + 1))
     max_edges = num_nodes * (num_nodes - 1) // 2
     target_edges = int(density * max_edges)
-    random_edges: Any = set()
-    if density > 0.5:
-        all_edges = [
+    if target_edges == 0 or num_nodes < 2:
+        return build_graph_from_edges(node_ids, [])
+
+    if target_edges == max_edges:
+        edges = [
             (u, v, 1.0)
             for u in range(1, num_nodes + 1)
             for v in range(u + 1, num_nodes + 1)
         ]
-        random_edges = rng.sample(all_edges, target_edges)
-    else:
-        while len(random_edges) < target_edges:
-            x, y = sorted([rng.randint(1, num_nodes), rng.randint(1, num_nodes)])
-            if x == y:
+        return build_graph_from_edges(node_ids, edges)
+
+    rng = random.Random(seed)
+    if density > 0.5:
+        missing_count = max_edges - target_edges
+        missing: set = set()
+        while len(missing) < missing_count:
+            a, b = rng.randint(1, num_nodes), rng.randint(1, num_nodes)
+            if a == b:
                 continue
-            random_edges.add((x, y, 1.0))
-    return build_graph_from_edges(node_ids, random_edges)
+            pair = (a, b) if a < b else (b, a)
+            missing.add(pair)
+        edges = [
+            (u, v, 1.0)
+            for u in range(1, num_nodes + 1)
+            for v in range(u + 1, num_nodes + 1)
+            if (u, v) not in missing
+        ]
+    else:
+        chosen: set = set()
+        while len(chosen) < target_edges:
+            a, b = rng.randint(1, num_nodes), rng.randint(1, num_nodes)
+            if a == b:
+                continue
+            pair = (a, b) if a < b else (b, a)
+            chosen.add(pair)
+        edges = [(u, v, 1.0) for u, v in chosen]
+    return build_graph_from_edges(node_ids, edges)
