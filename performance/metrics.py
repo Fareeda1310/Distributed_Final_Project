@@ -96,3 +96,25 @@ def task_statistics(task_times):
 
 def _values(busy_times):
     return busy_times.values() if isinstance(busy_times, dict) else busy_times
+
+
+# ---------------------------------------------------------------- safe variants (never raise)
+def is_valid_time(value):
+    """True for a real, finite, strictly positive duration in seconds."""
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value > 0)
+
+
+def safe_speedup(sequential_time, parallel_time):
+    """Like ``speedup`` but returns NaN for invalid times instead of raising."""
+    if not (is_valid_time(sequential_time) and is_valid_time(parallel_time)):
+        return float("nan")
+    return sequential_time / parallel_time
+
+
+def safe_efficiency(sequential_time, parallel_time, n_workers):
+    """Like ``efficiency`` but returns NaN for invalid input instead of raising."""
+    s = safe_speedup(sequential_time, parallel_time)
+    if math.isnan(s) or isinstance(n_workers, bool) or not isinstance(n_workers, int) or n_workers <= 0:
+        return float("nan")
+    return s / n_workers
