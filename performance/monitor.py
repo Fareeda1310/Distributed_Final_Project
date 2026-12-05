@@ -1,48 +1,83 @@
 """
 Live performance monitor (psutil).
 
-Collects, while an experiment runs: elapsed time, system CPU %, RAM of the
-experiment (driver + all child processes), system RAM %, active workers,
-completed / failed / total tasks and progress %. The GUI can poll
-``snapshot()`` every few hundred ms; ``summary()`` gives the final numbers.
+Collects, while an experiment runs: elapsed time, CPU, RAM, active workers,
+completed / failed / total tasks and progress %. The GUI polls ``snapshot()``;
+``summary()`` gives the final numbers.
+
+How the numbers are measured (see README, "Monitoring method"):
+
+* CPU   - CPU SECONDS of the driver + all child processes (psutil cpu_times).
+          ``cores_used`` = cpu_seconds / elapsed; ``avg_cpu_percent`` is the share
+          of the WHOLE machine used by the experiment, not by other programs.
+          System-wide CPU is kept separately (``system_cpu_*``).
+* RAM   - peak = driver peak + sum of the peak of every child process. Per-process
+          peaks come from the OS (Windows ``peak_wset``, Linux/macOS ``ru_maxrss``)
+          or the highest sample, so a short spike inside a live process is not
+          missed. Children that start AND exit between two samples can still be
+          missed (Unix: covered by RUSAGE_CHILDREN). Summing peaks is an upper
+          bound of the simultaneous peak, and shared pages may be counted twice.
+* Workers - child processes, without the multiprocessing resource tracker; or the
+          value of ``workers_fn`` (recommended for Dask).
 
     monitor = PerformanceMonitor(total_tasks=100)
     with monitor:
-        for ...:
-            monitor.task_done()                 # or task_done(failed=True)
-            gui.update(monitor.snapshot())
+        ...
+        monitor.task_done()                 # or task_done(failed=True)
+        gui.update(monitor.snapshot())
     print(monitor.summary())
 """
 
+import logging
+import sys
 import threading
 import time
+from collections import deque
 
 import psutil
 
+try:
+    import resource                          # Linux / macOS only
+except ImportError:                          # Windows
+    resource = None
+
+log = logging.getLogger(__name__)
+MB = 1024 ** 2
+_TRACKERS = ("resource_tracker", "semaphore_tracker")
+
+
+def _ru_maxrss_mb(who):
+    """Peak RSS in MB reported by the OS for this process / its waited children."""
+    if resource is None:
+        return None
+    raw = resource.getrusage(who).ru_maxrss
+    return raw / MB if sys.platform == "darwin" else raw / 1024
+
 
 class PerformanceMonitor:
-    def __init__(self, interval=0.2, total_tasks=0, workers_fn=None):
+    def __init__(self, interval=0.05, total_tasks=0, workers_fn=None, max_samples=5000):
         """
-        interval     seconds between samples
+        interval     seconds between samples (short runs need a short interval)
         total_tasks  total number of tasks (for the progress %)
         workers_fn   optional callable returning the number of active workers,
-                     e.g. ``lambda: len(client.scheduler_info()["workers"])``.
-                     Default: number of child processes of this process
-                     (correct for multiprocessing pools and local Dask workers).
+                     e.g. ``lambda: len(client.scheduler_info()["workers"])``
+        max_samples  length of the sample history kept for GUI charts (the
+                     summary does not depend on it, so long runs use bounded memory)
         """
         self.interval = interval
         self.total_tasks = total_tasks
         self.workers_fn = workers_fn
-        self.samples = []            # dicts, one per sample (for GUI charts)
-        self._completed = 0
-        self._failed = 0
-        self._lock = threading.Lock()
+        self.samples = deque(maxlen=max_samples)
+        self._completed = self._failed = 0
+        self._lock = threading.Lock()            # task counters
+        self._scan_lock = threading.RLock()      # sampling state
         self._stop = threading.Event()
         self._thread = None
-        self._t0 = None
-        self._t_end = None
-        self._baseline_mb = 0.0
+        self._t0 = self._t_end = None
         self._process = psutil.Process()
+        self._ncpu = psutil.cpu_count() or 1
+        self._workers_error_logged = False
+        self._reset_aggregates()
 
     # ---- task counters (called by the engine / GUI callback) ----------------
     def set_total_tasks(self, total):
@@ -64,42 +99,108 @@ class PerformanceMonitor:
                 self.total_tasks = total
 
     # ---- measurement ---------------------------------------------------------
+    def _reset_aggregates(self):
+        self._child_mem_peak, self._child_cpu = {}, {}
+        self._driver_mem_peak = 0.0
+        self._peak_workers = 0
+        self._cpu_peak_pct = 0.0
+        self._sys_cpu_sum = 0.0
+        self._sys_cpu_n = 0
+        self._sys_cpu_peak = 0.0
+        self._ram_peak_now = 0.0
+        self._last_scan = None                    # (time, tree cpu seconds)
+        self._pre_cpu = {}                        # CPU already used by children that existed at start
+
     def _children(self):
         try:
             return self._process.children(recursive=True)
         except psutil.Error:
             return []
 
-    def _memory_mb(self):
-        total = 0
-        for proc in [self._process] + self._children():
-            try:
-                total += proc.memory_info().rss
-            except psutil.Error:
-                continue
-        return total / 1024 ** 2
+    @staticmethod
+    def _is_worker(proc):
+        try:
+            cmd = " ".join(proc.cmdline()).lower()
+        except psutil.Error:
+            return True
+        return not any(t in cmd for t in _TRACKERS)
 
-    def _active_workers(self):
-        if self.workers_fn is not None:
+    def _driver_os_peak_mb(self):
+        if resource is not None:
+            return _ru_maxrss_mb(resource.RUSAGE_SELF)
+        try:
+            return getattr(self._process.memory_info(), "peak_wset", 0) / MB or None
+        except psutil.Error:
+            return None
+
+    def _scan(self):
+        """One pass over the process tree; updates peaks. Returns (rss_mb, workers, tree_cpu_s)."""
+        with self._scan_lock:
+            rss_total, cpu_total = 0.0, 0.0
             try:
-                return int(self.workers_fn())
-            except Exception:
-                return 0
-        return len(self._children())
+                mi = self._process.memory_info()
+                rss = mi.rss / MB
+                self._driver_mem_peak = max(self._driver_mem_peak, rss)
+                rss_total += rss
+                ct = self._process.cpu_times()
+                cpu_total += (ct.user + ct.system) - self._driver_cpu0
+            except psutil.Error:
+                pass
+
+            workers = 0
+            for proc in self._children():
+                try:
+                    mi = proc.memory_info()
+                    ct = proc.cpu_times()
+                except psutil.Error:
+                    continue
+                rss = mi.rss / MB
+                peak = max(rss, getattr(mi, "peak_wset", 0) / MB)    # Windows: OS peak of this process
+                self._child_mem_peak[proc.pid] = max(self._child_mem_peak.get(proc.pid, 0.0), peak)
+                secs = max(0.0, ct.user + ct.system - self._pre_cpu.get(proc.pid, 0.0))
+                self._child_cpu[proc.pid] = max(self._child_cpu.get(proc.pid, 0.0), secs)
+                rss_total += rss
+                cpu_total += secs
+                if self._is_worker(proc):
+                    workers += 1
+
+            if self.workers_fn is not None:
+                try:
+                    workers = int(self.workers_fn())
+                except Exception as exc:                              # never hide a broken counter
+                    if not self._workers_error_logged:
+                        log.warning("workers_fn failed: %r (reporting 0 workers)", exc)
+                        self._workers_error_logged = True
+                    workers = 0
+
+            self._ram_peak_now = max(self._ram_peak_now, rss_total)
+            self._peak_workers = max(self._peak_workers, workers)
+            now = time.perf_counter()
+            if self._last_scan is not None and now > self._last_scan[0]:
+                pct = 100.0 * (cpu_total - self._last_scan[1]) / ((now - self._last_scan[0]) * self._ncpu)
+                self._cpu_peak_pct = max(self._cpu_peak_pct, min(pct, 100.0))
+            self._last_scan = (now, cpu_total)
+            return rss_total, workers, cpu_total
 
     def _build_sample(self):
+        rss, workers, cpu_s = self._scan()
+        sys_cpu = psutil.cpu_percent(interval=None)
+        self._sys_cpu_sum += sys_cpu
+        self._sys_cpu_n += 1
+        self._sys_cpu_peak = max(self._sys_cpu_peak, sys_cpu)
         with self._lock:
             completed, failed, total = self._completed, self._failed, self.total_tasks
         done = completed + failed
+        elapsed = time.perf_counter() - self._t0
         return {
-            "elapsed": time.perf_counter() - self._t0,
-            "cpu_percent": psutil.cpu_percent(interval=None),
-            "ram_mb": self._memory_mb(),
+            "elapsed": elapsed,
+            "cpu_percent": sys_cpu,                                   # system-wide, for the GUI gauge
+            "process_cpu_percent": min(100.0, 100.0 * cpu_s / (max(elapsed, 1e-9) * self._ncpu)),
+            "cpu_seconds": cpu_s,
+            "ram_mb": rss,
             "system_ram_percent": psutil.virtual_memory().percent,
-            "active_workers": self._active_workers(),
-            "completed_tasks": completed,
-            "failed_tasks": failed,
-            "total_tasks": total,
+            "active_workers": workers,
+            "completed_tasks": completed, "failed_tasks": failed, "total_tasks": total,
             "progress_percent": min(100.0, 100.0 * done / total) if total else 0.0,
         }
 
@@ -115,12 +216,24 @@ class PerformanceMonitor:
 
     def start(self):
         psutil.cpu_percent(interval=None)        # first call only primes the counter
-        self.samples = []
+        self.samples.clear()
+        self._reset_aggregates()
         self._stop.clear()
         self._t_end = None
+        ct = self._process.cpu_times()
+        self._driver_cpu0 = ct.user + ct.system
+        self._children_cpu0 = getattr(ct, "children_user", 0.0) + getattr(ct, "children_system", 0.0)
+        for proc in self._children():             # e.g. a warm Dask cluster: its past CPU is not this run's
+            try:
+                cts = proc.cpu_times()
+                self._pre_cpu[proc.pid] = cts.user + cts.system
+            except psutil.Error:
+                pass
+        self._os_peak0 = self._driver_os_peak_mb()
+        self._rusage_children0 = _ru_maxrss_mb(resource.RUSAGE_CHILDREN) if resource else None
         self._t0 = time.perf_counter()
-        self._baseline_mb = self._memory_mb()
         self.samples.append(self._build_sample())
+        self._baseline_mb = self.samples[-1]["ram_mb"]
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
         return self
@@ -129,7 +242,7 @@ class PerformanceMonitor:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
-        self.samples.append(self._build_sample())
+        self.samples.append(self._build_sample())            # final sample
         self._t_end = self.samples[-1]["elapsed"]
         return self
 
@@ -140,43 +253,83 @@ class PerformanceMonitor:
         self.stop()
         return False
 
+    # ---- results -------------------------------------------------------------
+    def _peak_memory_mb(self):
+        driver = self._driver_mem_peak
+        os_peak = self._driver_os_peak_mb()
+        if os_peak is not None and self._os_peak0 is not None and os_peak > self._os_peak0 + 0.5:
+            driver = max(driver, os_peak)                    # the OS saw a higher peak than any sample
+        children = sum(self._child_mem_peak.values())
+        if resource is not None and self._rusage_children0 is not None:
+            now = _ru_maxrss_mb(resource.RUSAGE_CHILDREN)
+            if now > self._rusage_children0 + 0.5:
+                children = max(children, now)                # covers children that exited between samples
+        return max(driver + children, self._ram_peak_now)
+
+    def _cpu_seconds(self):
+        ct = self._process.cpu_times()
+        driver = (ct.user + ct.system) - self._driver_cpu0
+        children = sum(self._child_cpu.values())
+        children = max(children, getattr(ct, "children_user", 0.0) + getattr(ct, "children_system", 0.0)
+                       - self._children_cpu0)
+        return max(0.0, driver + children)
+
     def summary(self):
         """Averages and peaks over the whole run."""
         if not self.samples:
             return {"elapsed": 0.0, "avg_cpu_percent": 0.0, "peak_cpu_percent": 0.0,
-                    "baseline_memory_mb": 0.0, "peak_memory_mb": 0.0,
-                    "memory_increase_mb": 0.0, "max_active_workers": 0,
-                    "completed_tasks": 0, "failed_tasks": 0, "total_tasks": self.total_tasks}
-        cpu = [s["cpu_percent"] for s in self.samples[1:]] or [0.0]
-        mem = [s["ram_mb"] for s in self.samples]
+                    "cpu_seconds": 0.0, "cores_used": 0.0, "system_cpu_avg_percent": 0.0,
+                    "system_cpu_peak_percent": 0.0, "baseline_memory_mb": 0.0, "peak_memory_mb": 0.0,
+                    "memory_increase_mb": 0.0, "max_active_workers": 0, "completed_tasks": 0,
+                    "failed_tasks": 0, "total_tasks": self.total_tasks}
         last = self.samples[-1]
+        elapsed = self._t_end if self._t_end is not None else last["elapsed"]
+        cpu_s = self._cpu_seconds()
+        cores = min(cpu_s / elapsed, self._ncpu) if elapsed > 0 else 0.0   # tiny runs: monitor overhead can exceed 100 %
+        peak = self._peak_memory_mb()
         return {
-            "elapsed": last["elapsed"],
-            "avg_cpu_percent": sum(cpu) / len(cpu),
-            "peak_cpu_percent": max(cpu),
+            "elapsed": elapsed,
+            "cpu_seconds": cpu_s,
+            "cores_used": cores,
+            "avg_cpu_percent": min(100.0, 100.0 * cores / self._ncpu),
+            "peak_cpu_percent": max(self._cpu_peak_pct, min(100.0, 100.0 * cores / self._ncpu)),
+            "system_cpu_avg_percent": self._sys_cpu_sum / self._sys_cpu_n if self._sys_cpu_n else 0.0,
+            "system_cpu_peak_percent": self._sys_cpu_peak,
             "baseline_memory_mb": self._baseline_mb,
-            "peak_memory_mb": max(mem),
-            "memory_increase_mb": max(mem) - self._baseline_mb,
-            "max_active_workers": max(s["active_workers"] for s in self.samples),
+            "peak_memory_mb": peak,
+            "memory_increase_mb": max(0.0, peak - self._baseline_mb),
+            "max_active_workers": self._peak_workers,
             "completed_tasks": last["completed_tasks"],
             "failed_tasks": last["failed_tasks"],
             "total_tasks": last["total_tasks"],
         }
 
 
-def profile_call(func, *args, interval=0.1, **kwargs):
+def memory_limit_from_client(client):
+    """Total Dask worker memory limit in MB (sum over workers), or None."""
+    try:
+        workers = client.scheduler_info()["workers"].values()
+        total = sum(w.get("memory_limit", 0) for w in workers)
+        return total / MB if total else None
+    except Exception as exc:
+        log.warning("cannot read the Dask memory limit: %r", exc)
+        return None
+
+
+def profile_call(func, *args, interval=0.05, workers_fn=None, total_tasks=0, **kwargs):
     """Run ``func(*args, **kwargs)`` under a monitor.
 
-    Returns ``(result, perf)`` where perf has ``execution_time`` plus the
-    monitor summary (CPU, peak RAM ...). Use it for engines that do not
-    measure CPU / memory themselves (e.g. the graph engine):
+    Returns ``(result, perf)`` where perf has ``execution_time`` (the call
+    itself, measured outside the monitor start/stop) plus the monitor summary.
+    ``workers_fn`` / ``total_tasks`` are passed to the monitor.
 
-        result, perf = profile_call(pagerank_multiprocessing, graph, ...)
+        result, perf = profile_call(pagerank_multiprocessing, graph, num_processes=4)
     """
-    monitor = PerformanceMonitor(interval=interval)
-    t0 = time.perf_counter()
+    monitor = PerformanceMonitor(interval=interval, total_tasks=total_tasks, workers_fn=workers_fn)
     with monitor:
+        t0 = time.perf_counter()
         result = func(*args, **kwargs)
+        elapsed = time.perf_counter() - t0
     perf = monitor.summary()
-    perf["execution_time"] = time.perf_counter() - t0
+    perf["execution_time"] = elapsed
     return result, perf
