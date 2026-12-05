@@ -7,11 +7,11 @@ Engine-independent tools to **measure, compare and optimize** every engine of th
 | `monitor.py` | Live monitor: CPU, RAM, active workers, completed / failed tasks, progress %, elapsed time. `snapshot()` for the GUI, `summary()` for reports. `profile_call()` measures any function. | C. Monitoring Engine, 5.5 |
 | `metrics.py` | Speedup, efficiency, Karp-Flatt serial fraction, Amdahl limit, load imbalance, worker utilization, communication overhead, task statistics. | 7. Performance Evaluation |
 | `scheduling.py` | **Static** (block, round-robin, LPT) vs **dynamic** scheduling with real worker processes, per-task and per-worker timing. | 5.1 Scheduling, 5.2 Load balancing |
-| `adapters.py` | Converts the result of an engine into one standard *run record*. | glue between engines |
+| `adapters.py` | Converts the result of an engine (Monte Carlo, graph, **K-Means**) into one standard *run record*; validates it. | glue between engines |
 | `analysis.py` | Comparison table (speedup / efficiency vs the sequential run), CSV export, summary. | Screen 5 and 6 |
 | `charts.py` | The 7 required charts as PNG files + chunk-size chart. | D. Visualization Engine |
 | `benchmark.py` | Ready experiments (`python -m performance.benchmark`). | experiments |
-| `tests/` | 26 automated tests. | 8. Testing |
+| `tests/` | 53 automated tests (every audit finding has a test). | 8. Testing |
 
 ## Quick start (from the project root)
 
@@ -38,6 +38,29 @@ engine result ──► adapters ──► run record ──► analysis.build_c
 ```
 
 A *run record* is one flat dictionary (one experiment). The fields are listed in `adapters.RECORD_FIELDS`.
+`make_record` rejects impossible values (time <= 0 or not finite, workers < 1, a sequential run with more than 1 worker, unknown status).
+
+## Timing contract (same meaning for every engine and mode)
+
+| Field | Meaning |
+|---|---|
+| `execution_time` | compute phase only: everything after the pool / cluster is ready |
+| `startup_time` | one-off start of the pool / cluster (0 for sequential) |
+| `total_time` | `startup_time + execution_time` |
+| `data_load_time` | generating / loading the input, measured outside the timed phase |
+
+**Speedup is always computed from `execution_time`** (steady-state compute). Use `total_time` to discuss the end-to-end cost of a one-off run. Known limit: the graph *multiprocessing* engine creates its pool inside its own timed region and does not report it, so its `startup_time` is empty and its `execution_time` is slightly pessimistic compared with Dask (open issue for the graph owners).
+
+## What enters a comparison table
+
+`analysis.build_comparison` keeps **clean runs only**: status `completed`, no failed tasks, no fault injection, valid time. The others are counted in `df.attrs["excluded"]`. Repetitions are summarised with the **median** (`execution_time_std/min/max` show the spread). The sequential baseline is the median of the sequential runs with the same engine, data size and chunk size (fallback: the fastest sequential configuration). `ExperimentManager.compare()` uses the current session by default (`include_history=True` for everything).
+
+## Monitoring method
+
+* **CPU**: CPU seconds of the driver and all child processes. `cores_used = cpu_seconds / elapsed`; `avg_cpu_percent` is the share of the whole machine used by the experiment. System-wide CPU is reported separately (`system_cpu_*`). CPU used by workers that already existed before the run (a warm Dask cluster) is not counted. For runs shorter than about 0.1 s the monitor's own sampling dominates: do not interpret their CPU.
+* **RAM**: `peak_memory_mb` = driver peak + sum of every child's peak (OS-reported per-process peaks, so short spikes inside a live process are caught). This is an upper bound of the simultaneous peak, and shared pages (graph shared memory) may be counted twice. Memory of workers that were already alive is inside the baseline, so `memory_increase_mb` understates their cost. A child that starts and exits between two samples can still be missed on Windows.
+* **Workers**: child processes without the multiprocessing resource tracker, or `workers_fn` (recommended for Dask).
+* **Memory limit**: `memory_limit_from_client(client)` returns the total Dask worker limit; `make_record(..., memory_limit_mb=...)` then fills `memory_peak_ratio` (warn above about 0.85).
 
 ## Using it from other parts of the project
 
@@ -55,7 +78,9 @@ result, perf = profile_call(pagerank_multiprocessing, graph, num_processes=4)
 record = record_from_graph_result(result, data_size=graph.num_nodes, perf=perf)
 ```
 
-**Connecting a new engine (K-Means, BFS ...)** - three lines, no change in this package:
+**K-Means (connected):** `experiment_manager.runners.run_kmeans` runs the engine under `profile_call` and uses `record_from_kmeans`.
+
+**Connecting a new engine** - three lines, no change in this package:
 ```python
 from performance import make_record
 record = make_record("kmeans", "distributed", n_workers=4, data_size=1_000_000,
@@ -105,6 +130,7 @@ charts.plot_speedup(df, "results/speedup.png", engine="monte_carlo", data_size=1
 
 ## Notes for the report
 
-* Run the final experiments on the machine used for the demo, on a quiet system (close the browser). Use `--repeat 3` so results are averaged.
+* Run the final experiments on the machine used for the demo, on a quiet system (close the browser). Use `--repeat 3`: every demo repeats, drops one warm-up run and reports the median. Keep `--workers` at or below the number of logical cores (the benchmark warns otherwise).
+* Every result folder gets a `hardware.json` (CPU, cores, RAM, Python and library versions): quote it in the report.
 * On small workloads, starting processes and moving data costs more than the computation: parallel modes can be slower than sequential. This is a valid finding; explain it with the overhead numbers.
-* `execution_time` excludes the one-time pool / cluster start-up, which is reported separately as `startup_time`.
+* `execution_time` excludes the one-time pool / cluster start-up, which is reported separately as `startup_time` (see the timing contract).
