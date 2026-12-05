@@ -52,16 +52,33 @@ def test_history_list_and_delete(manager):
     assert [r["id"] for r in manager.list_experiments()] == [b["id"]]
 
 
+def _register_broken_engine():
+    def broken(cfg, cb, ev):
+        raise RuntimeError("engine exploded on purpose")
+    register_engine("broken", broken)
+
+
 def test_engine_error_becomes_failed_experiment(manager):
-    exp = manager.run(ExperimentConfig(engine="kmeans", data_size=1000))     # not implemented yet
+    _register_broken_engine()
+    exp = manager.run(ExperimentConfig(engine="broken", data_size=1000))
     assert exp["status"] == "failed"
-    assert "K-Means" in exp["error"] and exp["records"] == []
+    assert "exploded" in exp["error"] and exp["records"] == []
+
+
+def test_kmeans_engine_through_manager(manager):
+    exp = manager.run(ExperimentConfig(engine="kmeans", mode="multiprocessing", data_size=2000, n_workers=2,
+                                       params={"n_clusters": 3, "max_iterations": 10}))
+    assert exp["status"] == "completed", exp["error"]
+    rec = exp["records"][0]
+    assert rec["engine"] == "kmeans" and rec["n_tasks"] and rec["startup_time"] is not None
+    assert rec["data_load_time"] > 0 and rec["total_time"] > rec["execution_time"]
 
 
 def test_register_engine(manager):
     from performance import make_record
     register_engine("dummy", lambda cfg, cb, ev: {
-        "record": make_record("dummy", cfg.mode, cfg.n_workers, cfg.data_size, 1.5),
+        "record": make_record("dummy", cfg.mode, 1 if cfg.mode == "sequential" else cfg.n_workers,
+                              cfg.data_size, 1.5),
         "status": "completed", "fault_events": []})
     exp = manager.run(ExperimentConfig(engine="dummy", data_size=10))
     assert exp["status"] == "completed" and exp["records"][0]["execution_time"] == 1.5
@@ -114,7 +131,8 @@ def test_comparison_has_speedup(manager):
 
 def test_csv_export(manager, tmp_path):
     manager.run(mc())
-    manager.run(ExperimentConfig(engine="kmeans"))          # failed experiments are exported too
+    _register_broken_engine()
+    manager.run(ExperimentConfig(engine="broken"))          # failed experiments are exported too
     path = manager.export_csv(str(tmp_path / "h.csv"))
     lines = open(path, encoding="utf-8").read().strip().splitlines()
     assert len(lines) == 3 and "execution_time" in lines[0]
@@ -123,7 +141,8 @@ def test_csv_export(manager, tmp_path):
 def test_pdf_export(manager, tmp_path):
     manager.run(mc())
     manager.run(mc(mode="multiprocessing", workers=2))
-    manager.run(ExperimentConfig(engine="kmeans"))
+    _register_broken_engine()
+    manager.run(ExperimentConfig(engine="broken"))
     path = manager.export_pdf(str(tmp_path / "r.pdf"))
     with open(path, "rb") as f:
         assert f.read(4) == b"%PDF"
