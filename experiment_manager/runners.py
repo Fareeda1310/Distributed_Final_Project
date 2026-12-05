@@ -6,7 +6,7 @@ returns a dict:
      "status": "completed" | "partial" | "failed" | "cancelled",
      "fault_events": [...]}
 
-To connect a new engine (e.g. K-Means) write one function like ``run_monte_carlo``
+To connect a new engine write one function like ``run_monte_carlo``
 and call ``register_engine("kmeans", my_function)``.
 """
 
@@ -72,9 +72,7 @@ def run_graph(cfg, progress_cb=None, stop_event=None):
     result, perf = profile_call(calls[(algorithm, cfg.mode)])
     record = record_from_graph_result(result, cfg.data_size, perf=perf, experiment=cfg.name,
                                       engine=f"graph_{algorithm}")
-    # the engines do not know the requested worker count in sequential mode
-    record["n_workers"] = 1 if cfg.mode == "sequential" else w
-    return {"record": record, "status": "completed", "fault_events": []}
+    return {"record": record, "status": record["status"], "fault_events": []}
 
 
 # ------------------------------------------------------------------ Fault tolerance demo engine (Member 7)
@@ -106,15 +104,45 @@ def run_fault_tolerance(cfg, progress_cb=None, stop_event=None):
         completed_tasks=report["completed_tasks"], failed_tasks=report["failed_tasks"],
         task_times=[r["task_time"] for r in report["task_records"]],
         lost_tasks=report["lost_tasks"], retried_tasks=report["retried_tasks"],
-        worker_failures=report["worker_failures"], status=report["status"])
+        worker_failures=report["worker_failures"], status=report["status"],
+        fault_injected=bool(p.get("kill_worker_after") is not None or p.get("fail_tasks")))
     return {"record": record, "status": report["status"], "fault_events": report["events"]}
 
 
-# ------------------------------------------------------------------ K-Means (Member 1) - not in the repository yet
+# ------------------------------------------------------------------ K-Means (Member 1)
 def run_kmeans(cfg, progress_cb=None, stop_event=None):
-    raise EngineNotAvailable(
-        "K-Means engine is not in the repository yet. When it is pushed, write a runner like "
-        "run_monte_carlo and call register_engine('kmeans', runner).")
+    """data_size = number of points. params: n_clusters (5), max_iterations (100), tolerance (1e-4).
+
+    The data is generated and prepared BEFORE timing (reported as data_load_time); the engine
+    reports its own execution_time (fit loop) and startup_time (pool / cluster)."""
+    import time
+
+    from kmeans_engine import data_loading, kmeans_core, preprocessing
+    from kmeans_engine.dask_engine import run_dask_kmeans
+    from kmeans_engine.multiprocessing_engine import run_multiprocessing_kmeans
+    from kmeans_engine.sequential import run_sequential_kmeans
+    from performance import profile_call, record_from_kmeans
+
+    p = cfg.params
+    k, max_iter, tol = p.get("n_clusters", 5), p.get("max_iterations", 100), p.get("tolerance", 1e-4)
+
+    t = time.perf_counter()
+    frame = data_loading.load_synthetic_investors(cfg.data_size, cfg.seed)
+    features = preprocessing.prepare_dataset(frame, cfg.data_size).features
+    initial = kmeans_core.initialize_centroids(features, k, cfg.seed)
+    data_load_time = time.perf_counter() - t
+
+    calls = {
+        "sequential": lambda: run_sequential_kmeans(features, initial, max_iter, tol),
+        "multiprocessing": lambda: run_multiprocessing_kmeans(features, initial, cfg.n_workers,
+                                                              cfg.chunk_size, max_iter, tol),
+        "distributed": lambda: run_dask_kmeans(features, initial, cfg.n_workers, cfg.chunk_size, max_iter, tol),
+    }
+    if cfg.mode not in calls:
+        raise ValueError(f"unknown K-Means mode {cfg.mode!r}")
+    run, perf = profile_call(calls[cfg.mode])
+    record = record_from_kmeans(run, perf=perf, experiment=cfg.name, data_load_time=data_load_time)
+    return {"record": record, "status": "completed", "fault_events": []}
 
 
 ENGINES = {

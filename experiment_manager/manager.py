@@ -74,6 +74,7 @@ class ExperimentManager:
         self.results_dir = results_dir
         self.dir = os.path.join(results_dir, "experiments")
         os.makedirs(self.dir, exist_ok=True)
+        self.session_ids = []            # experiments run by THIS manager object (current session)
 
     # ------------------------------------------------------------------ running
     def run(self, config, progress_cb=None, stop_event=None):
@@ -88,6 +89,7 @@ class ExperimentManager:
                "config": asdict(config), "status": "running", "error": None,
                "records": [], "fault_events": [], "wall_time": None}
         config.name = exp["name"]
+        self.session_ids.append(exp_id)
 
         runner = runners.ENGINES[config.engine]
         statuses, t0 = [], time.perf_counter()
@@ -190,10 +192,17 @@ class ExperimentManager:
         exps = self.all_experiments() if ids is None else [self.load(i) for i in ids]
         return [r for e in exps for r in e["records"]]
 
-    def compare(self, ids=None):
-        """DataFrame with speedup / efficiency (Member 6's analysis)."""
+    def compare(self, ids=None, include_history=False):
+        """DataFrame with speedup / efficiency (Member 6's analysis).
+
+        Default: the experiments of the CURRENT SESSION only, so runs from other days or machines
+        are never mixed into a speedup. Pass ``ids`` for chosen experiments or
+        ``include_history=True`` for everything saved. Partial / fault-injected runs are excluded
+        by ``analysis.build_comparison`` (see ``df.attrs["excluded"]``)."""
         from performance import analysis
-        return analysis.build_comparison(self.records(ids))
+        if ids is None and not include_history:
+            ids = list(self.session_ids)
+        return analysis.build_comparison(self.records(ids) if ids != [] else [])
 
     # ------------------------------------------------------------------ export
     def export_csv(self, path, ids=None):
