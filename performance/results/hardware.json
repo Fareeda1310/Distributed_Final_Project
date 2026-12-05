@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-05T14:16:18",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "processor": "AMD64 Family 23 Model 24 Stepping 1, AuthenticAMD",
+  "cpu_count_logical": 8,
+  "cpu_count_physical": 4,
+  "ram_gb": 5.9,
+  "python": "3.12.10",
+  "libraries": {
+    "numpy": "2.5.5",
+    "pandas": "3.1.1",
+    "dask": "2026.11.0",
+    "distributed": "2026.11.0",
+    "psutil": "7.2.2",
+    "matplotlib": "3.11.2"
+  }
+}
