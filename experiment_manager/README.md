@@ -24,10 +24,10 @@ On Windows the script must use `if __name__ == "__main__":`.
 | `monte_carlo` | `data_size` = simulations. `params`: `kill_worker_after`, `fail_chunks`, `retries`, `skew` |
 | `graph` | `algorithm` = `pagerank` / `degree` / `bfs` / `shortest_path`; `data_size` = nodes. `params`: `avg_degree`, `n_sources`, `n_pairs` |
 | `fault_tolerance` | failure demo: `data_size` = tasks (distributed only). `params`: `kill_worker_after`, `fail_tasks`, `max_retries` |
-| `kmeans` | **not connected yet**: Member 1's engine is not in the repository. Gives a clean "failed" experiment until then |
+| `kmeans` | `data_size` = points (synthetic investors, standardized). `params`: `n_clusters` (5), `max_iterations` (100), `tolerance` (1e-4). `seed` seeds both the data and the initial centroids. `scheduling` is ignored. `distributed` mode = Dask. Result metadata (inertia, iterations, converged, n_clusters, empty_cluster_events, checksums, ...) is in `record["extra"]` |
 
-Connecting K-Means later = one function in `runners.py` (copy `run_monte_carlo`) plus
-`register_engine("kmeans", run_kmeans)`; nothing else changes.
+Connecting another engine = one function in `runners.py` (copy `run_monte_carlo`) plus
+`register_engine("name", runner)`; nothing else changes.
 
 ## For the GUI (Member's screens)
 
@@ -41,6 +41,43 @@ Connecting K-Means later = one function in `runners.py` (copy `run_monte_carlo`)
 
 Storage: one JSON file per experiment in `<results_dir>/experiments/`.
 
+## Reliability (Phase 2)
+
+* **Ids** are `exp_<YYYYmmdd_HHMMSS>_<32 hex UUID4>` and are never reused (an existing file is never overwritten by a new
+  experiment). Older files with short ids (`exp_20261201_101010_ab12`) still load and are listed next to new ones.
+* **The config you pass in is never modified.** The engine receives a private copy (a fresh one for every repetition).
+  An experiment without a name is named after its id; the saved `name` / records use it, your `ExperimentConfig` keeps `name=""`.
+* **What is saved** (besides `config`, `records`, `status`, `error`, `fault_events`, `wall_time`):
+  * `result_summary`: `{"engine", "algorithm", "seed", "dataset_checksum", "runs": [{"repetition", "status", "error", "summary"}]}`.
+    `summary` is a small, engine-specific result: K-Means centroids / cluster sizes / inertia / checksums, Monte Carlo
+    mean, std, VaR, expected shortfall..., graph headline numbers (top nodes, iterations, visited counts...), fault-tolerance
+    counters. Raw datasets and per-node / per-point arrays are never stored. `dataset_checksum` exists for engines that compute
+    one (K-Means); the other engines are reproducible from `seed` + `config`. An engine may return its own `"summary"` dict
+    from its runner; without one the value is `None`.
+  * `execution_config`: what was `requested`, what the engine actually used (`effective`: mode, workers, chunk size, scheduling,
+    tasks), the `seed` and the `environment` (Python, platform, CPU count).
+  * `schema_version` (2). Files without it are Phase 1 files; missing keys are filled with defaults when loading (nothing is rewritten).
+* **Atomic writes:** every file is written to a temporary file, flushed, then moved over the target (`os.replace`, retried a few times
+  on Windows). A crash or Ctrl-C leaves the previous file untouched; a leftover `*.tmp` is ignored by the history and safe to delete.
+  If saving fails, `run()` still returns the finished experiment with a `save_error` key (and logs an error) instead of losing it.
+* **Corrupted history:** an unreadable file (truncated JSON, wrong structure, ...) is logged with `logging.getLogger("experiment_manager").warning`,
+  listed in `manager.load_errors` (`[{"file", "error"}]`) and skipped; the other experiments load normally. Files are never deleted or
+  changed. `manager.load(id)` raises `ExperimentLoadError` (a `ValueError`) for a corrupted file and `FileNotFoundError` for a missing one.
+  Methods that take `ids` skip a missing / corrupted id with a warning.
+* **Statuses are honest:** `completed` only if every repetition completed. A raised exception, an unknown status, a malformed runner result or
+  `"completed"` without a run record all make the experiment `failed` (with an `error`); a Ctrl-C saves it as `cancelled` and re-raises.
+* **`run_many(configs, progress, stop_event)`** returns exactly one experiment per configuration, in order. An invalid configuration or a
+  failing engine only fails its own experiment (saved as `failed` with the error). After `stop_event.set()` the running experiment ends as
+  `cancelled` and every remaining configuration is returned (and saved) as `cancelled` without running. `run()` itself still raises
+  `ValueError` for an invalid configuration.
+* **`compare(ids=None, include=())`:** by default only `completed`, non-fault-injected experiments are compared. `include` adds categories
+  back: `"partial"`, `"failed"`, `"cancelled"`, `"fault_injected"` (a name, a list, or `"all"`); an experiment needs *all* of its
+  categories included. Fault-injected = `kill_worker_after` / `fail_chunks` / `fail_tasks` set, or fault events recorded.
+  Speedup and efficiency are computed only against a sequential run of the **same workload** (engine, algorithm, data size, seed, and
+  engine parameters; fault-injection options do not count); otherwise they are `NaN`. The result has a `comparison_group` column.
+  Records with a missing / non-positive / non-finite time or invalid worker count are ignored with a warning.
+  The PDF report, `export_comparison_csv(path, ids, include)` and the benchmark suite use the same rules; the history CSV still lists everything.
+
 ## Benchmark suite (scalability)
 
 ```bash
@@ -53,4 +90,4 @@ For each size it runs a sequential baseline, then multiprocessing and distribute
 `experiments.csv`, `comparison.csv` (speedup, efficiency), charts (Member 6's `charts.py`), `summary.md` and `report.pdf`.
 Use `--repeat 3` for the final numbers and close other programs while it runs.
 
-Tests: `python -m pytest experiment_manager -v`.
+Tests: `python -m pytest experiment_manager -v` (`test_experiment_manager.py` = Phase 1, `test_phase2_reliability.py` = Phase 2).

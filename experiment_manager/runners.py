@@ -4,13 +4,31 @@ returns a dict:
 
     {"record": <run record (performance.make_record)>,
      "status": "completed" | "partial" | "failed" | "cancelled",
-     "fault_events": [...]}
+     "fault_events": [...],
+     "summary": {...},          # optional: compact, JSON-friendly result of the algorithm
+     "error": "..."}            # optional: why the run failed (when status is "failed")
+
+``summary`` is saved with the experiment (never raw datasets or per-item arrays).
 
 To connect a new engine write one function like ``run_monte_carlo``
-and call ``register_engine("kmeans", my_function)``.
+and call ``register_engine("name", my_function)``.
 """
 
+import hashlib
+import json
+import logging
 import random
+
+logger = logging.getLogger("experiment_manager")
+
+
+def _safe_summary(build, *args):
+    """A summary is extra information: failing to build it must never fail the experiment."""
+    try:
+        return build(*args)
+    except Exception as exc:        # noqa: BLE001
+        logger.warning("could not build the result summary: %s: %s", type(exc).__name__, exc)
+        return {"summary_error": f"{type(exc).__name__}: {exc}"}
 
 
 class EngineNotAvailable(RuntimeError):
@@ -33,8 +51,28 @@ def run_monte_carlo(cfg, progress_cb=None, stop_event=None):
     )
     result = run_simulation(load_market_data(), sim_cfg,
                             progress_cb=progress_cb, stop_event=stop_event)
-    return {"record": record_from_monte_carlo(result, experiment=cfg.name),
-            "status": result["status"], "fault_events": result["fault_events"]}
+    out = {"record": record_from_monte_carlo(result, experiment=cfg.name),
+           "status": result["status"], "fault_events": result["fault_events"],
+           "summary": _safe_summary(_monte_carlo_summary, result)}
+    if result["status"] == "failed":
+        out["error"] = next((t["error"] for t in result.get("tasks", []) if t.get("error")), None)
+    return out
+
+
+_MC_SUMMARY_KEYS = ("n_simulations", "initial_value", "mean_return", "std_return",
+                    "expected_final_value", "probability_of_loss", "se_mean_return",
+                    "se_probability_of_loss", "worst_return", "best_return", "var",
+                    "expected_shortfall", "var_resolution_usd", "warnings")
+
+
+def _monte_carlo_summary(result):
+    stats = result.get("statistics")
+    if not stats:                   # no chunk finished
+        return {"statistics_available": False}
+    summary = {k: stats[k] for k in _MC_SUMMARY_KEYS if k in stats}
+    summary["statistics_available"] = True
+    summary["unfinished_chunks"] = len(result.get("unfinished_chunks") or [])
+    return summary
 
 
 # ------------------------------------------------------------------ Graph (Members 2 and 3)
@@ -72,7 +110,33 @@ def run_graph(cfg, progress_cb=None, stop_event=None):
     result, perf = profile_call(calls[(algorithm, cfg.mode)])
     record = record_from_graph_result(result, cfg.data_size, perf=perf, experiment=cfg.name,
                                       engine=f"graph_{algorithm}")
-    return {"record": record, "status": record["status"], "fault_events": []}
+    # the engines do not know the requested worker count in sequential mode
+    record["n_workers"] = 1 if cfg.mode == "sequential" else w
+    return {"record": record, "status": "completed", "fault_events": [],
+            "summary": _safe_summary(_graph_summary, algorithm, result)}
+
+
+def _graph_summary(algorithm, result, top_k=5):
+    """Headline numbers of a graph result (the per-node dictionaries are NOT stored)."""
+    summary = {"algorithm": algorithm, "num_nodes": getattr(result, "num_nodes", None)}
+    if algorithm == "pagerank":
+        summary.update(iterations_run=result.iterations_run, converged=result.converged,
+                       final_diff=result.final_diff, damping=result.damping,
+                       scores_sum=result.scores_sum, top_nodes=[[n, s] for n, s in result.top(top_k)])
+    elif algorithm == "degree":
+        degrees = list(result.degree.values())
+        summary.update(max_degree=max(degrees, default=0),
+                       mean_degree=sum(degrees) / len(degrees) if degrees else 0.0,
+                       top_nodes=[[n, c] for n, c in result.top(top_k)])
+    elif algorithm == "bfs":
+        counts = list(result.visited_counts.values())
+        summary.update(num_sources=result.num_sources, total_visited=sum(counts),
+                       mean_visited=sum(counts) / len(counts) if counts else 0.0)
+    elif algorithm == "shortest_path":
+        distances = list(result.distances.values())
+        summary.update(num_pairs=result.num_pairs, paths_found=len(distances),
+                       mean_distance=sum(distances) / len(distances) if distances else None)
+    return summary
 
 
 # ------------------------------------------------------------------ Fault tolerance demo engine (Member 7)
@@ -104,45 +168,107 @@ def run_fault_tolerance(cfg, progress_cb=None, stop_event=None):
         completed_tasks=report["completed_tasks"], failed_tasks=report["failed_tasks"],
         task_times=[r["task_time"] for r in report["task_records"]],
         lost_tasks=report["lost_tasks"], retried_tasks=report["retried_tasks"],
-        worker_failures=report["worker_failures"], status=report["status"],
-        fault_injected=bool(p.get("kill_worker_after") is not None or p.get("fail_tasks")))
-    return {"record": record, "status": report["status"], "fault_events": report["events"]}
+        worker_failures=report["worker_failures"], status=report["status"])
+    out = {"record": record, "status": report["status"], "fault_events": report["events"],
+           "summary": _safe_summary(_fault_summary, report)}
+    if report["status"] == "failed":
+        out["error"] = (f"{report['failed_tasks']} task(s) failed and {report['lost_tasks']} "
+                        f"task(s) were lost")
+    return out
+
+
+def _fault_summary(report, max_ids=50):
+    results = json.dumps(report["results"], sort_keys=True, default=str).encode()
+    return {"n_tasks": report["n_tasks"], "completed_tasks": report["completed_tasks"],
+            "failed_tasks": report["failed_tasks"], "lost_tasks": report["lost_tasks"],
+            "retried_tasks": report["retried_tasks"], "failed_attempts": report["failed_attempts"],
+            "worker_failures": report["worker_failures"],
+            "workers_start": report["n_workers_start"], "workers_end": report["n_workers_end"],
+            "recovered_tasks": len(report["recovered_task_ids"]),
+            "failed_task_ids": list(report["failed_task_ids"])[:max_ids],
+            "lost_task_ids": list(report["lost_task_ids"])[:max_ids],
+            "results_checksum": hashlib.sha256(results).hexdigest()[:16]}
 
 
 # ------------------------------------------------------------------ K-Means (Member 1)
+KMEANS_DEFAULTS = {"n_clusters": 5, "max_iterations": 100, "tolerance": 1e-4}
+
+
 def run_kmeans(cfg, progress_cb=None, stop_event=None):
-    """data_size = number of points. params: n_clusters (5), max_iterations (100), tolerance (1e-4).
+    """data_size = number of points (synthetic investors, standardized).
 
-    The data is generated and prepared BEFORE timing (reported as data_load_time); the engine
-    reports its own execution_time (fit loop) and startup_time (pool / cluster)."""
-    import time
+    params (all optional): n_clusters (5), max_iterations (100), tolerance (1e-4).
+    ``cfg.seed`` seeds BOTH the synthetic dataset and the initial centroids, so every mode of
+    the same configuration starts from identical data and centroids. K-Means has no scheduling
+    option, so ``cfg.scheduling`` is ignored and not recorded.
+    """
+    from kmeans_engine import kmeans_core
+    from kmeans_engine.preprocessing import prepare_dataset
+    from kmeans_engine.synthetic_data import generate_synthetic_investors
+    from performance import make_record, profile_call
 
-    from kmeans_engine import data_loading, kmeans_core, preprocessing
-    from kmeans_engine.dask_engine import run_dask_kmeans
-    from kmeans_engine.multiprocessing_engine import run_multiprocessing_kmeans
-    from kmeans_engine.sequential import run_sequential_kmeans
-    from performance import profile_call, record_from_kmeans
+    if stop_event is not None and stop_event.is_set():
+        return {"record": None, "status": "cancelled", "fault_events": []}
 
     p = cfg.params
-    k, max_iter, tol = p.get("n_clusters", 5), p.get("max_iterations", 100), p.get("tolerance", 1e-4)
+    n_clusters = p.get("n_clusters", KMEANS_DEFAULTS["n_clusters"])
+    max_iterations = p.get("max_iterations", KMEANS_DEFAULTS["max_iterations"])
+    tolerance = p.get("tolerance", KMEANS_DEFAULTS["tolerance"])
 
-    t = time.perf_counter()
-    frame = data_loading.load_synthetic_investors(cfg.data_size, cfg.seed)
-    features = preprocessing.prepare_dataset(frame, cfg.data_size).features
-    initial = kmeans_core.initialize_centroids(features, k, cfg.seed)
-    data_load_time = time.perf_counter() - t
+    # Data and initial centroids are prepared BEFORE timing starts: only the fit is measured.
+    dataset = prepare_dataset(generate_synthetic_investors(cfg.data_size, seed=cfg.seed))
+    centroids = kmeans_core.initialize_centroids(dataset.features, n_clusters, cfg.seed)
+    data = dataset.features
 
-    calls = {
-        "sequential": lambda: run_sequential_kmeans(features, initial, max_iter, tol),
-        "multiprocessing": lambda: run_multiprocessing_kmeans(features, initial, cfg.n_workers,
-                                                              cfg.chunk_size, max_iter, tol),
-        "distributed": lambda: run_dask_kmeans(features, initial, cfg.n_workers, cfg.chunk_size, max_iter, tol),
-    }
-    if cfg.mode not in calls:
-        raise ValueError(f"unknown K-Means mode {cfg.mode!r}")
-    run, perf = profile_call(calls[cfg.mode])
-    record = record_from_kmeans(run, perf=perf, experiment=cfg.name, data_load_time=data_load_time)
-    return {"record": record, "status": "completed", "fault_events": []}
+    if cfg.mode == "sequential":
+        from kmeans_engine.sequential import run_sequential_kmeans
+        call = lambda: run_sequential_kmeans(data, centroids, max_iterations, tolerance)      # noqa: E731
+    elif cfg.mode == "multiprocessing":
+        from kmeans_engine.multiprocessing_engine import run_multiprocessing_kmeans
+        call = lambda: run_multiprocessing_kmeans(data, centroids, cfg.n_workers,             # noqa: E731
+                                                  cfg.chunk_size, max_iterations, tolerance)
+    elif cfg.mode == "distributed":
+        from kmeans_engine.dask_engine import run_dask_kmeans
+        call = lambda: run_dask_kmeans(data, centroids, cfg.n_workers,                        # noqa: E731
+                                       cfg.chunk_size, max_iterations, tolerance)
+    else:
+        raise ValueError(f"unknown mode {cfg.mode!r}")
+
+    run, perf = profile_call(call)
+
+    record = make_record(
+        "kmeans", cfg.mode, run.n_workers, cfg.data_size, run.execution_time,
+        experiment=cfg.name, chunk_size=run.chunk_size, n_tasks=run.n_chunks,
+        startup_time=run.startup_time,
+        avg_cpu_percent=perf.get("avg_cpu_percent"), peak_cpu_percent=perf.get("peak_cpu_percent"),
+        peak_memory_mb=perf.get("peak_memory_mb"), memory_increase_mb=perf.get("memory_increase_mb"),
+        # engine-specific result metadata (stored under record["extra"])
+        inertia=float(run.inertia), iterations=int(run.iterations), converged=bool(run.converged),
+        n_clusters=int(run.n_clusters), empty_cluster_events=int(run.empty_cluster_events),
+        max_iterations=int(run.max_iterations), tolerance=float(run.tolerance), seed=cfg.seed,
+        transfer_time=float(run.transfer_time), kmeans_mode=run.mode,
+        dataset_checksum=run.dataset_checksum, initialization_checksum=run.initialization_checksum,
+        inertia_history=[float(v) for v in run.inertia_history],
+    )
+    if progress_cb is not None:        # the engines have no progress hook: report completion once
+        progress_cb({"completed_tasks": run.n_chunks, "failed_tasks": 0, "progress": 1.0,
+                     "elapsed": run.execution_time})
+    return {"record": record, "status": "completed", "fault_events": [],
+            "summary": _safe_summary(_kmeans_summary, run, cfg)}
+
+
+def _kmeans_summary(run, cfg):
+    """Clustering outcome: centroids and cluster sizes, not the labels of every point."""
+    import numpy as np
+
+    return {"n_clusters": int(run.n_clusters), "inertia": float(run.inertia),
+            "iterations": int(run.iterations), "converged": bool(run.converged),
+            "empty_cluster_events": int(run.empty_cluster_events),
+            "cluster_sizes": np.bincount(np.asarray(run.labels), minlength=int(run.n_clusters)).tolist(),
+            "centroids": np.asarray(run.centroids, dtype=float).tolist(),
+            "max_iterations": int(run.max_iterations), "tolerance": float(run.tolerance),
+            "seed": cfg.seed, "dataset_checksum": run.dataset_checksum,
+            "initialization_checksum": run.initialization_checksum}
 
 
 ENGINES = {
