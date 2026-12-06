@@ -52,7 +52,8 @@ def _p2_fake(cfg, progress_cb=None, stop_event=None):
     if p.get("bad_status"):
         status = "weird"
     record = None if p.get("no_record") else make_record(
-        "p2_fake", cfg.mode, cfg.n_workers, cfg.data_size, p.get("time", 1.0), experiment=cfg.name,
+        "p2_fake", cfg.mode, 1 if cfg.mode == "sequential" else cfg.n_workers, cfg.data_size,
+        p.get("time", 1.0), experiment=cfg.name,
         chunk_size=cfg.chunk_size, scheduling=cfg.scheduling)
     out = {"record": record, "status": status, "fault_events": p.get("events", [])}
     if "summary" in p:
@@ -678,3 +679,17 @@ def test_export_history_csv_still_lists_every_experiment(manager, tmp_path):
     _history(manager)
     lines = open(manager.export_csv(str(tmp_path / "h.csv")), encoding="utf-8").read().strip().splitlines()
     assert len(lines) == 1 + 7                                   # history keeps failed / partial / ...
+
+
+def test_export_history_csv_has_fault_tolerance_columns(manager, tmp_path):
+    import csv
+    clean = manager.run(fake())
+    faulty = manager.run(fake("distributed", 2, params={"kill_worker_after": 1.0}, time=1.0,
+                              events=[{"event": "worker_killed"}, {"event": "worker_lost"}]))
+    path = manager.export_csv(str(tmp_path / "f.csv"), ids=[clean["id"], faulty["id"]])
+    with open(path, encoding="utf-8", newline="") as handle:
+        rows = {r["id"]: r for r in csv.DictReader(handle)}
+    assert list(rows[clean["id"]])[-5:] == ["retried_tasks", "lost_tasks", "worker_failures", "fault_injected", "fault_events"]
+    assert rows[clean["id"]]["fault_injected"] == "False" and rows[clean["id"]]["fault_events"] == "0"
+    assert rows[faulty["id"]]["fault_events"] == "2"
+

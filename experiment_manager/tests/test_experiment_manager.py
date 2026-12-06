@@ -72,7 +72,8 @@ def test_engine_error_becomes_failed_experiment(manager):
 def test_register_engine(manager):
     from performance import make_record
     register_engine("dummy", lambda cfg, cb, ev: {
-        "record": make_record("dummy", cfg.mode, cfg.n_workers, cfg.data_size, 1.5),
+        "record": make_record("dummy", cfg.mode, 1 if cfg.mode == "sequential" else cfg.n_workers,
+                              cfg.data_size, 1.5),
         "status": "completed", "fault_events": []})
     exp = manager.run(ExperimentConfig(engine="dummy", data_size=10))
     assert exp["status"] == "completed" and exp["records"][0]["execution_time"] == 1.5

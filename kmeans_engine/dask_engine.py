@@ -7,6 +7,7 @@ import numpy as np
 
 from . import kmeans_core
 from .driver import fit_kmeans, package_run
+from .task_timing import TaskLog
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -78,14 +79,19 @@ def run_dask_kmeans(data, initial_centroids, n_workers, chunk_size, max_iteratio
     chunk_futures = client.scatter([np.ascontiguousarray(data[start:end]) for start, end in chunk_bounds], hash=False)
     transfer_time = time.perf_counter() - transfer_started
 
+    task_log = TaskLog(n_workers)
+
     def collect_statistics(centroids, return_labels):
-        task_futures = [
-            infrastructure.submit_task(
-                client, kmeans_core.compute_chunk_statistics, chunk_future, centroids, return_labels, pure=False
-            )
-            for chunk_future in chunk_futures
-        ]
-        return infrastructure.gather_results(client, task_futures)
+        def step():
+            task_futures = [
+                infrastructure.submit_task(
+                    client, kmeans_core.compute_chunk_statistics_timed, chunk_future, centroids, return_labels,
+                    pure=False
+                )
+                for chunk_future in chunk_futures
+            ]
+            return infrastructure.gather_results(client, task_futures)
+        return task_log.run(step)
 
     computation_started = time.perf_counter()
     try:
@@ -98,5 +104,5 @@ def run_dask_kmeans(data, initial_centroids, n_workers, chunk_size, max_iteratio
     return package_run(
         "dask", outcome, data, initial_centroids, execution_time, startup_time,
         n_workers=n_workers, n_chunks=len(chunk_bounds), chunk_size=resolved_chunk_size,
-        max_iterations=max_iterations, tolerance=tolerance, transfer_time=transfer_time,
+        max_iterations=max_iterations, tolerance=tolerance, transfer_time=transfer_time, task_log=task_log,
     )

@@ -37,9 +37,14 @@ MODE_LABELS = {"sequential": "Sequential", "multiprocessing": "Multiprocessing",
                "distributed": "Distributed (Dask)"}
 SCHEDULING = ("dynamic", "static")
 
-# The "not connected" K-Means stub shipped in experiment_manager/runners.py. If the registry
-# still holds this exact function, nothing real has been registered for K-Means.
-_KMEANS_STUB = _runners.run_kmeans
+def _is_placeholder(runner):
+    """A runner is a "not connected" placeholder only when it says so itself (``runner.not_connected = True``).
+
+    The adapter used to compare the registered K-Means runner with ``runners.run_kmeans`` and call it a stub when
+    they were the same object. ``run_kmeans`` is now the real runner, so that test was always true and K-Means was
+    reported unavailable (and could not be started from the GUI) although the engine works.
+    """
+    return bool(getattr(runner, "not_connected", False))
 
 
 class AdapterError(RuntimeError):
@@ -163,10 +168,11 @@ BACKEND_GAPS = (
     "ExperimentConfig has no dataset-path field: Monte Carlo always loads data/market_*.csv and the "
     "graph engine always generates a synthetic graph, so a local dataset file can be inspected in the GUI "
     "but cannot be passed to a run.",
-    "K-Means: kmeans_engine exists in the repository, but experiment_manager/runners.py still registers the "
-    "'not connected' stub, so the engine is reported unavailable until register_engine('kmeans', runner) is called.",
-    "fault_tolerance: the package lives in the folder 'fault tolerance/fault_tolerance' (note the space), "
-    "which is not importable from the project root, so the engine is reported unavailable.",
+    "fault_tolerance: the package lives in the folder 'fault tolerance/fault_tolerance' (note the space); the "
+    "adapter and the runner put that folder on sys.path on demand. The engine records no CPU / memory figures "
+    "(it is not wrapped by performance.profile_call).",
+    "K-Means and the graph engine report start-up, task times and per-worker busy time; the sequential modes have "
+    "no workers, so they record no per-worker data.",
     "The graph runner never calls progress_cb, so graph runs have no progress information (the GUI shows the "
     "real state: 'running').",
     "The graph runner ignores `scheduling`, and fault_tolerance ignores `chunk_size`; the GUI disables those "
@@ -223,9 +229,10 @@ class ExperimentManagerAdapter:
         runner = _runners.ENGINES.get(key)
         if runner is None:
             return False, "Not registered in the Experiment Manager."
-        if key == "kmeans" and runner is _KMEANS_STUB:
-            return False, ("The K-Means runner is still the 'not connected' stub in experiment_manager/runners.py "
-                           "(kmeans_engine exists but is not registered with register_engine).")
+        if _is_placeholder(runner):
+            return False, f"The {meta['label']} runner registered in experiment_manager/runners.py is a 'not connected' placeholder."
+        if key == "fault_tolerance":
+            _runners._ensure_fault_tolerance_importable()      # the package sits in the folder 'fault tolerance/'
         missing = [m for m in (meta["module"], "performance") if not _module_importable(m)]
         if missing:
             hint = (" It is stored in the folder 'fault tolerance/', which is not on the import path."
@@ -505,11 +512,17 @@ class ExperimentManagerAdapter:
         try:
             if ids is None:
                 experiments = self.manager.all_experiments()
+                # the manager skips unreadable files (and keeps them untouched); a report must not silently omit them
+                skipped = list(getattr(self.manager, "load_errors", None) or [])
+                if skipped:
+                    detail = "; ".join(f"{e.get('file')}: {e.get('error')}" for e in skipped)
+                    raise AdapterError(f"cannot read the stored experiments for the report: {detail}")
             else:
                 experiments = [self.manager.load(i) for i in ids]
         except FileNotFoundError as exc:
             raise AdapterError(f"experiment not found: {exc.filename or exc}") from exc
-        except (json.JSONDecodeError, OSError, KeyError) as exc:
+        # ExperimentLoadError (a ValueError) is what the manager raises for a corrupted file
+        except (ValueError, OSError, KeyError) as exc:
             raise AdapterError(f"cannot read the stored experiments for the report: {exc}") from exc
         engines = {e.key: e for e in self.list_engines()}
         return reports.export_pdf_report(experiments, path, engines=engines)

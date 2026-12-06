@@ -39,6 +39,11 @@ class KMeansRun:
     execution_times: list = field(default_factory=list)
     execution_time_min: float = 0.0
     execution_time_max: float = 0.0
+    # Per-task measurements of the parallel modes (empty for sequential): [{"worker": "pid-N", "seconds": s}],
+    # the wall time of all parallel steps (compute window) and the engine's estimate of non-compute time in them.
+    task_records: list = field(default_factory=list)
+    dispatch_wall_seconds: float = None
+    non_compute_seconds: float = None
 
 
 def fit_kmeans(initial_centroids, collect_statistics, max_iterations, tolerance):
@@ -84,7 +89,7 @@ def fit_kmeans(initial_centroids, collect_statistics, max_iterations, tolerance)
 
 
 def package_run(mode, outcome, data, initial_centroids, execution_time, startup_time,
-                n_workers, n_chunks, chunk_size, max_iterations, tolerance, transfer_time=0.0):
+                n_workers, n_chunks, chunk_size, max_iterations, tolerance, transfer_time=0.0, task_log=None):
     return KMeansRun(
         mode=mode,
         centroids=outcome["centroids"],
@@ -109,4 +114,7 @@ def package_run(mode, outcome, data, initial_centroids, execution_time, startup_
         execution_times=[execution_time],
         execution_time_min=execution_time,
         execution_time_max=execution_time,
+        task_records=list(task_log.records) if task_log is not None else [],
+        dispatch_wall_seconds=task_log.wall_seconds if task_log is not None else None,
+        non_compute_seconds=task_log.non_compute_seconds if task_log is not None else None,
     )

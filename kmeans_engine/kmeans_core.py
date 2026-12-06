@@ -1,5 +1,6 @@
 import math
 import numbers
+import time
 
 import numpy as np
 
@@ -139,6 +140,22 @@ def compute_chunk_statistics(points, centroids, return_labels=False):
 
 def compute_range_statistics(start, end, centroids, return_labels=False):
     return compute_chunk_statistics(_WORKER_DATA[start:end], centroids, return_labels)
+
+
+def compute_range_statistics_timed(start, end, centroids, return_labels=False):
+    """``compute_range_statistics`` plus the time this worker spent on it: ``(statistics, TaskTime)``."""
+    from .task_timing import task_seconds
+    t = time.perf_counter()
+    statistics = compute_range_statistics(start, end, centroids, return_labels)
+    return statistics, task_seconds(t)
+
+
+def compute_chunk_statistics_timed(points, centroids, return_labels=False):
+    """``compute_chunk_statistics`` plus the time this worker spent on it: ``(statistics, TaskTime)``."""
+    from .task_timing import task_seconds
+    t = time.perf_counter()
+    statistics = compute_chunk_statistics(points, centroids, return_labels)
+    return statistics, task_seconds(t)
 
 
 def aggregate_chunk_statistics(statistics_list, n_clusters, n_features):

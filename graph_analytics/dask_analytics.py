@@ -69,7 +69,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
-from ._parallel_utils import pickle_cost, require_graph, require_positive_int
+from ._parallel_utils import make_task_records, pickle_cost, require_graph, require_positive_int, task_seconds
 from .data_loading import GraphData
 from .degree_centrality import DegreeCentralityResult, _centrality_from_degrees
 from . import pagerank as _pr
@@ -162,7 +162,7 @@ def _degree_chunk_task(task):
     start, adjacency_lists = task
     t = time.perf_counter()
     degrees = array("q", map(len, adjacency_lists))
-    return start, degrees, time.perf_counter() - t
+    return start, degrees, task_seconds(t)
 
 
 def degree_centrality_dask(
@@ -247,6 +247,7 @@ def degree_centrality_dask(
         degree=degree, centrality=centrality, num_nodes=n, mode="dask",
         num_processes=workers, execution_time_seconds=elapsed,
         chunk_size=ranges[0][1] - ranges[0][0], num_chunks=len(ranges), overhead=overhead,
+        task_records=make_task_records(task_times),
     )
 
 
@@ -261,7 +262,7 @@ def _pagerank_chunk_task(offsets, neighbors, contrib, start, end, base, damping)
     """
     t = time.perf_counter()
     out = _rank_range(start, end, offsets, neighbors, contrib, base, damping)
-    return start, out, time.perf_counter() - t
+    return start, out, task_seconds(t)
 
 
 def _client_is_local(client) -> bool:
@@ -289,6 +290,7 @@ def _pagerank_dask_shared(infra, active, workers, graph, damping, max_iterations
     prep = dispatch = merge = compute_sum = 0.0
     first_dispatch = first_non_compute = steady_non_compute = 0.0
     last_task = last_result = None
+    task_log: List[Dict[str, Any]] = []
     buf = None
     contrib = out = None
     try:
@@ -326,6 +328,7 @@ def _pagerank_dask_shared(infra, active, workers, graph, damping, max_iterations
             t3 = time.perf_counter()
 
             task_times = [r[1] for r in results]
+            task_log.extend(make_task_records(task_times))
             critical = max(max(task_times), sum(task_times) / workers)
             prep += t1 - t0
             dispatch += t2 - t1
@@ -382,6 +385,7 @@ def _pagerank_dask_shared(infra, active, workers, graph, damping, max_iterations
         tolerance=tolerance, iterations_run=iterations_run, converged=converged,
         final_diff=final_diff, mode="dask", num_processes=workers, execution_time_seconds=elapsed,
         chunk_size=ranges[0][1] - ranges[0][0], num_chunks=len(ranges), overhead=overhead,
+        task_records=task_log,
     )
 
 
@@ -447,6 +451,7 @@ def pagerank_dask(
         first_dispatch = first_non_compute = steady_non_compute = 0.0
         sample_contrib = None
         last_results: List[Any] = []
+        task_log: List[Dict[str, Any]] = []
 
         try:
             for iteration in range(1, max_iterations + 1):
@@ -478,6 +483,7 @@ def pagerank_dask(
                 t4 = time.perf_counter()
 
                 task_times = [r[2] for r in results]
+                task_log.extend(make_task_records(task_times))
                 critical = max(max(task_times), sum(task_times) / workers)
                 prep += t1 - t0
                 scatter_c += t2 - t1
@@ -533,4 +539,5 @@ def pagerank_dask(
         tolerance=tolerance, iterations_run=iterations_run, converged=converged,
         final_diff=final_diff, mode="dask", num_processes=workers, execution_time_seconds=elapsed,
         chunk_size=ranges[0][1] - ranges[0][0], num_chunks=len(ranges), overhead=overhead,
+        task_records=task_log,
     )

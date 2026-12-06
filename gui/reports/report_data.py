@@ -17,18 +17,24 @@ Nothing is estimated, interpolated or invented. In particular:
   workers with a positive total busy time were observed; otherwise it is unavailable with a reason.
   (``metrics.load_imbalance`` itself returns 1.0 for empty / zero-load input, which would read as
   "perfectly balanced" for something that was never measured, so that fallback is NOT used here.)
-* Speedup / efficiency come from ``analysis.build_comparison`` and are shown only when its baseline
-  rule (same engine + data size, same chunk size, else the fastest sequential run of that engine and
-  size) found a sequential run. Otherwise ``N/A`` plus the reason.
+* Speedup / efficiency are computed per EXPERIMENT (one row per stored experiment; repetitions of one
+  experiment are summarised by ``analysis.build_comparison`` with the median, experiments are never pooled)
+  with the formulas of ``performance.metrics``. Baseline rule (same as ``analysis``): the sequential run of the
+  same engine + data size with the same chunk size, else the fastest sequential run of that engine and size.
+  No sequential run -> ``N/A`` plus the reason.
+* CPU values of runs that are too short for the CPU timer are N/A with the reason (see ``cpu_reliability``).
 """
 
 import math
 from dataclasses import dataclass, field
 from datetime import datetime
 
+import pandas as pd
+
 from performance import analysis
 from ..services.results_model import comparison_input as _comparison_input
-from performance.metrics import load_imbalance as documented_load_imbalance
+from performance.metrics import (karp_flatt, load_imbalance as documented_load_imbalance, safe_efficiency,
+                                 safe_speedup)
 
 from ..services import results_model as RM
 from ..services.formatting import is_number
@@ -39,6 +45,11 @@ NOT_APPLICABLE = "\u2014"   # em dash: the metric does not apply (e.g. a sequent
 MODE_ORDER = RM.MODE_ORDER
 REL_TOL = 1e-6              # tolerance when comparing a stored value with its recomputation
 UTIL_TOL = 1e-6             # utilisation must lie in [0, 1 + UTIL_TOL]
+# CPU values come from CPU-second counters (15.6 ms steps on Windows) divided by the monitor's own start-to-stop
+# window, which is longer than the run itself. Below CPU_MIN_EXEC_S, or when the window is more than
+# CPU_MAX_WINDOW_RATIO times the execution time, the values are noise and are reported as N/A with the reason.
+CPU_MIN_EXEC_S = 0.1
+CPU_MAX_WINDOW_RATIO = 1.5
 
 # Which processes the stored ``avg_cpu_percent`` / ``peak_cpu_percent`` describe. This is a property
 # of the ENGINE that produced the record (verified in source, see GUI report notes):
@@ -98,14 +109,18 @@ def short_id(exp_id):
 
 
 def representative_record(records):
-    """The repetition whose execution time is the (lower) median. A REAL stored record, so per-worker
-    values stay internally consistent; per-repetition worker ids are different processes and are never merged."""
+    """The repetition whose execution time is closest to the median execution time (the lower one on a tie).
+
+    A REAL stored record, so per-worker values stay internally consistent; per-repetition worker ids are
+    different processes and are never merged. With an odd number of repetitions this is exactly the median
+    repetition; with an even number no repetition has the median time and the closest one is used.
+    """
     valid = [r for r in records if is_number(r.get("execution_time"))]
     if not valid:
         return (records[0], 0) if records else (None, None)
-    ordered = sorted(range(len(valid)), key=lambda i: valid[i]["execution_time"])
-    pick = valid[ordered[(len(valid) - 1) // 2]]
-    return pick, records.index(pick)
+    target = _median([r["execution_time"] for r in valid])
+    pick = min(valid, key=lambda r: (abs(r["execution_time"] - target), r["execution_time"]))
+    return pick, next(i for i, r in enumerate(records) if r is pick)
 
 
 def _median(values):
@@ -119,6 +134,7 @@ class WorkerRow:
     label: str
     utilization: float
     busy: float = None
+    tasks: int = None                      # tasks this worker executed (None = not stored)
 
 
 @dataclass
@@ -150,16 +166,20 @@ def analyse_workers(records, configured_workers, mode):
     util = rec.get("worker_utilization")
     busy = rec.get("worker_busy") if isinstance(rec.get("worker_busy"), dict) else {}
     if not isinstance(util, dict) or not util:
-        data.reason = "the engine did not record per-worker utilization for this run"
+        data.reason = "the engine did not record per-worker utilization for this run (none is stored)"
         _imbalance_without_workers(data, rec, mode)
         return data
 
+    counts = (rec.get("extra") or {}).get("worker_task_counts")
+    counts = counts if isinstance(counts, dict) else {}
     rows, dropped = [], 0
     for key, value in util.items():
         if is_number(value) and 0.0 <= value <= 1.0 + UTIL_TOL:
             b = busy.get(key)
+            n = counts.get(key)
             rows.append(WorkerRow(str(key), worker_label(key), min(1.0, float(value)),
-                                  float(b) if is_number(b) and b >= 0 else None))
+                                  float(b) if is_number(b) and b >= 0 else None,
+                                  int(n) if is_number(n) and n >= 0 else None))
         else:
             dropped += 1
     if dropped:
@@ -204,6 +224,12 @@ def analyse_workers(records, configured_workers, mode):
         data.notes.append(f"only {data.observed_workers} of {configured_workers} configured workers executed "
                           "tasks; workers that ran nothing are not in the stored data, so the imbalance may "
                           "understate the true skew")
+
+    attributed = [r.tasks for r in data.rows if r.tasks is not None]
+    done = rec.get("completed_tasks")
+    if attributed and len(attributed) == len(data.rows) and is_number(done) and sum(attributed) != done:
+        data.notes.append(f"per-worker task counts add up to {sum(attributed)} but the repetition completed "
+                          f"{int(done)} task(s); counts are shown as stored")
 
     # utilisation consistency: busy / util = the engine's compute-phase time, which must not exceed execution_time
     exec_time = rec.get("execution_time")
@@ -270,10 +296,34 @@ class ExperimentRow:
     workers: WorkerData
     fault_events: list
     fault_injected: bool
+    timing_includes_startup: bool = False   # execution time contains pool creation/shutdown (not reported separately)
+    memory_increase_mb: float = None        # highest (peak - baseline) over the repetitions
+    cpu_cores: float = None                 # median cores_used (cpu seconds / monitored seconds); None if unreliable
+    cpu_note: str = ""                      # why CPU values are N/A
+    tasks_per_rep: int = None               # median completed tasks of ONE repetition
+    failed_per_rep: int = None              # highest failed-task count of one repetition
+    legacy: bool = False                    # stored before per-task / per-worker measurement existed
 
     @property
     def is_sequential(self):
         return self.mode == "sequential"
+
+
+LEGACY_NOTE = ("stored by an older version of the software, before per-task and per-worker measurement existed; "
+               "it was never measured for this experiment (re-run the experiment to collect it)")
+
+
+def _is_legacy(records):
+    """True when no record carries the measurement-schema marker (``performance.adapters.MEASUREMENT_SCHEMA``)."""
+    return bool(records) and not any((r.get("extra") or {}).get("measurement_schema") for r in records)
+
+
+def _startup_inside_execution(records, mode, record_engine):
+    """The engine times pool creation / shutdown together with the work (graph multiprocessing)."""
+    if mode != "multiprocessing" or not str(record_engine).startswith("graph_"):
+        return False
+    flags = [(r.get("extra") or {}).get("startup_included_in_execution") for r in records]
+    return True if any(flags) else all(r.get("startup_time") is None for r in records)
 
 
 def _startup(records, mode, record_engine):
@@ -284,9 +334,11 @@ def _startup(records, mode, record_engine):
         return value, ""
     if mode == "sequential":
         return None, "not applicable (sequential)"
+    if _is_legacy(records):
+        return None, LEGACY_NOTE
     if str(record_engine).startswith("graph_") and mode == "multiprocessing":
         return None, "the graph multiprocessing engine creates its pool inside the timed region and does not report it"
-    return None, "not recorded by this engine"
+    return None, "not stored in the experiment record"
 
 
 def _overhead(records, mode, record_engine):
@@ -296,7 +348,7 @@ def _overhead(records, mode, record_engine):
         return None, None, "not applicable (sequential: no inter-process communication)"
     value = _median([r.get("communication_overhead") for r in records])
     if value is None:
-        return None, None, "not recorded by this engine"
+        return None, None, "not stored in the experiment record"
     fraction = _median([r.get("overhead_fraction") for r in records]) if record_engine == "monte_carlo" else None
     return value, fraction, "estimate: dispatch + transfer + idle waiting + imbalance"
 
@@ -309,6 +361,36 @@ def _task_stats(records):
         return {}, []
     mean = sum(values) / len(values)
     return {"count": len(values), "mean": mean, "min": min(values), "max": max(values)}, values
+
+
+def cpu_reliability(recs, exec_median):
+    """(reliable, reason). CPU percentages of very short runs are counter / window artefacts, not measurements."""
+    if exec_median is None:
+        return True, ""
+    if exec_median < CPU_MIN_EXEC_S:
+        return False, (f"run too short ({f_seconds(exec_median)}): CPU time is counted in steps of about 16 ms and "
+                       f"the monitored window is longer than the run, so the stored CPU values are not meaningful "
+                       f"(shown only for runs of at least {CPU_MIN_EXEC_S * 1000:.0f} ms)")
+    ratios = []
+    for r in recs:
+        secs, cores, ex = r.get("cpu_seconds"), r.get("cores_used"), r.get("execution_time")
+        if is_number(secs) and is_number(cores) and is_number(ex) and cores > 0 and ex > 0:
+            ratios.append(secs / cores / ex)
+    ratio = _median(ratios)
+    if ratio is not None and ratio > CPU_MAX_WINDOW_RATIO:
+        return False, (f"the monitored window was {ratio:.1f}x longer than the execution time, so the stored CPU "
+                       f"values do not describe the timed phase")
+    return True, ""
+
+
+def _workers_with_provenance(recs, n_workers, mode, legacy):
+    """``analyse_workers`` plus the honest reason when the record simply predates worker measurement."""
+    data = analyse_workers(recs, n_workers, mode)
+    if legacy and mode != "sequential" and not data.available:
+        data.reason = LEGACY_NOTE
+        if data.imbalance is None and data.imbalance_status == "unavailable":
+            data.imbalance_reason = LEGACY_NOTE
+    return data
 
 
 def summarize_experiment_for_report(exp, engines=None):
@@ -325,8 +407,16 @@ def summarize_experiment_for_report(exp, engines=None):
     chunks = [c for c in (r.get("chunk_size") for r in recs) if is_number(c)]
     execs = RM.finite([r.get("execution_time") for r in recs])
     startup, startup_note = _startup(recs, mode, record_engine)
+    legacy = _is_legacy(recs)
+    in_exec = _startup_inside_execution(recs, mode, record_engine)
     overhead, fraction, overhead_note = _overhead(recs, mode, record_engine)
+    if legacy and mode != "sequential" and overhead is None:
+        overhead_note = LEGACY_NOTE
     stats, times = _task_stats(recs)
+    cpu_ok, cpu_note = cpu_reliability(recs, _median(execs))
+    scheds = [r.get("scheduling") for r in recs if r.get("scheduling") not in (None, "", "-")]
+    increases = RM.finite([r.get("memory_increase_mb") for r in recs])
+    failed_each = RM.finite([r.get("failed_tasks") for r in recs])
     exp_id = exp.get("id") or ""
     return ExperimentRow(
         id=exp_id, short_id=short_id(exp_id), name=exp.get("name") or exp_id, created_at=exp.get("created_at") or "",
@@ -334,20 +424,27 @@ def summarize_experiment_for_report(exp, engines=None):
         record_engine=record_engine, engine_label=engine_display(record_engine, engines),
         mode=mode, n_workers=int(n_workers) if n_workers is not None else None,
         data_size=cfg.get("data_size") if is_number(cfg.get("data_size")) else None,
-        scheduling=cfg.get("scheduling"), chunk_configured=cfg.get("chunk_size"),
+        scheduling=(scheds[0] if scheds else None), chunk_configured=cfg.get("chunk_size"),
         chunk_resolved=int(chunks[0]) if chunks else None, reps_configured=cfg.get("repetitions") or 1,
         reps_recorded=len(recs), wall_time=RM.clean(exp.get("wall_time")),
         exec_median=_median(execs), exec_min=min(execs, default=None), exec_max=max(execs, default=None),
         startup_median=startup, startup_note=startup_note,
-        peak_memory_mb=max(peaks) if peaks else None, cpu_avg=_median([r.get("avg_cpu_percent") for r in recs]),
-        cpu_peak=max(peak_cpu) if peak_cpu else None, cpu_basis=cpu_basis(record_engine),
+        peak_memory_mb=max(peaks) if peaks else None,
+        cpu_avg=_median([r.get("avg_cpu_percent") for r in recs]) if cpu_ok else None,
+        cpu_peak=(max(peak_cpu) if peak_cpu else None) if cpu_ok else None, cpu_basis=cpu_basis(record_engine),
         completed_tasks=RM._sum_or_none([r.get("completed_tasks") for r in recs]),
         failed_tasks=RM._sum_or_none([r.get("failed_tasks") for r in recs]),
         n_tasks=RM._sum_or_none([r.get("n_tasks") for r in recs]),
         overhead=overhead, overhead_fraction=fraction, overhead_note=overhead_note,
-        task_stats=stats, task_times=times, workers=analyse_workers(recs, n_workers, mode),
+        task_stats=stats, task_times=times, workers=_workers_with_provenance(recs, n_workers, mode, legacy),
         fault_events=list(exp.get("fault_events") or []),
-        fault_injected=any(r.get("fault_injected") for r in recs))
+        fault_injected=any(r.get("fault_injected") for r in recs),
+        timing_includes_startup=in_exec, legacy=legacy and mode != "sequential",
+        memory_increase_mb=max(increases) if increases else None,
+        cpu_cores=_median([r.get("cores_used") for r in recs]) if cpu_ok else None, cpu_note=cpu_note,
+        tasks_per_rep=(int(_median([r.get("completed_tasks") for r in recs]))
+                       if _median([r.get("completed_tasks") for r in recs]) is not None else None),
+        failed_per_rep=int(max(failed_each)) if failed_each else None)
 
 
 # ====================================================================== comparison groups with baseline provenance
@@ -356,8 +453,8 @@ class ReportRow:
     """One configuration row of the analysis DataFrame plus the provenance of its baseline."""
     data: dict                    # COMPARISON_FIELDS values (None = unavailable)
     role: str                     # "baseline" | "compared" | "no_baseline"
-    baseline_time: float = None   # T_seq = speedup x time (derived from the analysis' own speedup)
-    baseline_match: str = ""      # "same chunk size" | "fastest sequential run (different chunk size)"
+    baseline_time: float = None   # T_seq actually used for this row (carried, never reconstructed)
+    baseline_match: str = ""      # "same chunk size" | "same configuration (no chunking)" | "fastest sequential run (...)"
     reason: str = ""              # why speedup/efficiency are N/A
 
 
@@ -375,15 +472,25 @@ class ReportGroup:
         return sum(1 for r in self.rows if r.role != "baseline")
 
 
-def _baseline_provenance(row, seq_rows):
-    """(baseline_time, match description) for a non-sequential row that has a speedup."""
-    speedup, t = row["speedup"], row["execution_time"]
-    if speedup is None or t is None:
+def _is_chunk(value):
+    return is_number(value)
+
+
+def _pick_baseline(row, seq_rows):
+    """(sequential row, description) for a parallel row. Same rule as ``analysis.build_comparison``: the sequential
+    run with the same chunk size, else the fastest sequential run of the engine and data size (several candidates:
+    the fastest). Sequential runs of the graph / K-Means engines are not chunked, so for them the fallback is the
+    normal case and is described as such instead of as a chunk-size mismatch."""
+    if not seq_rows:
         return None, ""
-    t_seq = speedup * t
     exact = [s for s in seq_rows if s["chunk_size"] == row["chunk_size"]]
-    match = "same chunk size" if exact else "fastest sequential run (different chunk size)"
-    return t_seq, match
+    if exact:
+        label = "same chunk size" if _is_chunk(row["chunk_size"]) else "same configuration (no chunking)"
+        return min(exact, key=lambda s: s["execution_time"]), label
+    best = min(seq_rows, key=lambda s: s["execution_time"])
+    if not any(_is_chunk(s["chunk_size"]) for s in seq_rows):
+        return best, "fastest sequential run (sequential runs are not chunked)"
+    return best, "fastest sequential run (different chunk size)"
 
 
 _SIZE_UNITS = {"monte_carlo": "simulations", "kmeans": "points", "fault_tolerance": "tasks"}
@@ -394,26 +501,72 @@ def _group_label(group, engines):
     info = engines.get(group.engine) or engines.get("graph" if str(group.engine).startswith("graph_") else "")
     unit = info.size_label.lower() if info else ("nodes" if str(group.engine).startswith("graph_")
                                                    else _SIZE_UNITS.get(group.engine, "items"))
+    if unit.startswith("number of "):          # catalogue label "Number of nodes" -> "50,000 nodes"
+        unit = unit[len("number of "):]
     return f"{engine_display(group.engine, engines)} \u00b7 {group.data_size:,} {unit}"
 
 
-def build_groups(df, engines):
-    view = RM.build_comparison_view(df, engines)
+def comparison_rows(experiments):
+    """One comparison row per stored experiment (never pooled across experiments) plus a combined DataFrame.
+
+    ``analysis.build_comparison`` summarises the repetitions of ONE experiment (median, min, max). Its own pooling
+    by configuration is not used across experiments: two experiments with the same configuration would be merged
+    into one row whose median belongs to neither.
+    """
+    rows, frames, offset = [], [], 0
+    for exp in experiments:
+        if not isinstance(exp, dict):
+            continue
+        recs = [r for r in (exp.get("records") or []) if isinstance(r, dict)]
+        if not recs:
+            continue
+        df = analysis.build_comparison(_comparison_input(recs))
+        if df is None or not len(df):
+            continue
+        exp_id = exp.get("id") or ""
+        frames.append(df.assign(experiment_id=exp_id))
+        for i, rec in enumerate(df.to_dict("records")):
+            row = {k: RM.clean(rec.get(k)) for k in RM.COMPARISON_FIELDS}
+            row.update(n_workers=int(rec["n_workers"]), data_size=int(rec["data_size"]), experiment_id=exp_id,
+                       short_id=short_id(exp_id), created_at=exp.get("created_at") or "", _df_index=offset + i)
+            rows.append(row)
+        offset += len(df)
+    combined = pd.concat(frames, ignore_index=True) if frames else None
+    return rows, combined
+
+
+def build_groups(rows, engines):
+    """Group the per-experiment rows by (engine, data size) and attach speedup, efficiency and the baseline used."""
+    engines = engines or {}
+    by_key = {}
+    for row in rows:
+        by_key.setdefault((row["engine"], row["data_size"]), []).append(row)
     groups = []
-    for g in view.groups:
-        seq_rows = [r for r in g.rows if r["mode"] == "sequential"]
-        rows = []
-        for r in g.rows:
+    for (engine, size), grows in by_key.items():
+        grows.sort(key=lambda r: (RM.MODE_ORDER.get(r["mode"], 9), r["n_workers"], r["created_at"], r["experiment_id"]))
+        seq_rows = [r for r in grows if r["mode"] == "sequential"]
+        out = []
+        for r in grows:
             if r["mode"] == "sequential":
-                rows.append(ReportRow(r, "baseline"))
-            elif r["speedup"] is not None:
-                t_seq, match = _baseline_provenance(r, seq_rows)
-                rows.append(ReportRow(r, "compared", t_seq, match))
-            else:
+                r.update(speedup=None, efficiency=None, serial_fraction=None)
+                out.append(ReportRow(r, "baseline"))
+                continue
+            base, match = _pick_baseline(r, seq_rows)
+            s = safe_speedup(base["execution_time"], r["execution_time"]) if base else float("nan")
+            if base is None or not math.isfinite(s):
+                r.update(speedup=None, efficiency=None, serial_fraction=None)
                 reason = ("no sequential run of the same engine and data size is part of this report"
                           if not seq_rows else "speedup could not be computed (invalid time)")
-                rows.append(ReportRow(r, "no_baseline", reason=reason))
-        groups.append(ReportGroup(g.engine, g.data_size, _group_label(g, engines), rows, g, g.has_speedup))
+                out.append(ReportRow(r, "no_baseline", reason=reason))
+                continue
+            eff = safe_efficiency(base["execution_time"], r["execution_time"], r["n_workers"])
+            r.update(speedup=s, efficiency=eff if math.isfinite(eff) else None,
+                     serial_fraction=karp_flatt(s, r["n_workers"]) if r["n_workers"] > 1 and s > 0 else None)
+            out.append(ReportRow(r, "compared", base["execution_time"], match))
+        view = RM.ComparisonGroup(engine, size, "", [x.data for x in out],
+                                  has_sequential=bool(seq_rows), has_parallel=any(r["mode"] != "sequential" for r in grows))
+        view.label = _group_label(view, engines)
+        groups.append(ReportGroup(engine, size, view.label, out, view, view.has_speedup))
     groups.sort(key=lambda x: (x.label, x.data_size))
     return groups
 
@@ -465,9 +618,12 @@ def build_report(experiments, engines=None, generated_at=None):
     rows = [summarize_experiment_for_report(e, engines) for e in experiments if isinstance(e, dict)]
     rows.sort(key=lambda r: (r.created_at, r.id))
 
-    records = [r for e in experiments if isinstance(e, dict) for r in (e.get("records") or []) if isinstance(r, dict)]
-    df = analysis.build_comparison(_comparison_input(records)) if records else None
-    groups = build_groups(df, engines) if df is not None and len(df) else []
+    comparison, df = comparison_rows([e for e in experiments if isinstance(e, dict)])
+    groups = build_groups(comparison, engines) if comparison else []
+    if df is not None:                          # the DataFrame carries the same speedup values as the report rows
+        for r in comparison:
+            for col in ("speedup", "efficiency", "serial_fraction"):
+                df.loc[r["_df_index"], col] = float("nan") if r.get(col) is None else r[col]
 
     counts = {}
     for r in rows:
@@ -479,10 +635,13 @@ def build_report(experiments, engines=None, generated_at=None):
         notes.append(f"The experiments were created on different dates ({dates[0]} to {dates[-1]}). "
                      "Baselines are matched only by engine, data size and chunk size; the comparison does not "
                      "verify that the runs used the same machine or load.")
-    if any(g.rows and any(r.role == "compared" and r.baseline_match.startswith("fastest") for r in g.rows)
-           for g in groups):
-        notes.append("Where no sequential run with the same chunk size exists, the analysis module falls back to the "
-                     "fastest sequential run of that engine and data size (marked in the Baseline column).")
+    if any(r.timing_includes_startup for r in rows):
+        notes.append("Graph multiprocessing: the timed phase includes creating and closing the worker pool (the engine "
+                     "times it together with the work), so its speedup is end-to-end, not a compute-only speedup.")
+    legacy = [r.short_id for r in rows if r.legacy and r.reps_recorded and (not r.task_stats or not r.workers.available)]
+    if legacy:
+        notes.append("Stored before per-task and per-worker measurement existed (these values were never measured, "
+                     f"so they are N/A; re-run to collect them): {', '.join(legacy)}.")
 
     return ReportModel(
         generated_at=generated_at or datetime.now(), experiments=rows, groups=groups,
@@ -500,6 +659,7 @@ class Kpi:
     value: str
     sub: str = ""
     available: bool = True
+    tone: str = "ok"            # "ok" | "warn" (a real value that needs a caveat, e.g. a slowdown) | "na"
 
 
 def headline_kpis(model):
@@ -511,64 +671,138 @@ def headline_kpis(model):
                 f"{done} completed" + (f", {others} not clean" if others else ""))]
 
     compared = [(g, r) for g in model.groups for r in g.rows if r.role == "compared"]
-    if compared:
-        g, best = max(compared, key=lambda x: x[1].data["speedup"])
+    gains = [(g, r) for g, r in compared if r.data["speedup"] >= 1.0]
+    if gains:
+        g, best = max(gains, key=lambda x: x[1].data["speedup"])
         d = best.data
         kpis.append(Kpi("Best speedup", f"{d['speedup']:.2f}\u00d7",
                         f"{RM.config_label(d['mode'], d['n_workers'], None, None, False, False)}, "
                         f"efficiency {f_pct(d['efficiency'], ratio=True)}"))
+    elif compared:
+        g, near = max(compared, key=lambda x: x[1].data["speedup"])
+        d = near.data
+        cfg = RM.config_label(d["mode"], d["n_workers"], None, None, False, False)
+        # The tile shows the same measured number as the comparison table; the caveat says it is a slowdown.
+        kpis.append(Kpi("Best speedup", f"{d['speedup']:.2f}\u00d7",
+                        f"below 1\u00d7: no parallel run beat sequential; {cfg} was {1 / d['speedup']:.0f}\u00d7 slower",
+                        tone="warn"))
     else:
         why = ("no sequential baseline in this report" if any(r.role == "no_baseline" for g in model.groups
                                                              for r in g.rows) else "no parallel run to compare")
-        kpis.append(Kpi("Best speedup", NA, why, available=False))
+        kpis.append(Kpi("Best speedup", NA, why, available=False, tone="na"))
 
     mem = [(r.peak_memory_mb, r) for r in exps if r.peak_memory_mb is not None]
     if mem:
         value, row = max(mem, key=lambda x: x[0])
-        kpis.append(Kpi("Highest peak memory", f_mb(value), f"{row.engine_label}, {row.mode}"))
+        cfg = RM.config_label(row.mode, row.n_workers, None, None, False, False)
+        grow = f", +{f_mb(row.memory_increase_mb)} over start" if row.memory_increase_mb is not None else ""
+        kpis.append(Kpi("Highest peak memory", f_mb(value), f"{row.engine_label}, {cfg}{grow}"))
     else:
-        kpis.append(Kpi("Highest peak memory", NA, "not recorded", available=False))
+        kpis.append(Kpi("Highest peak memory", NA, "not recorded", available=False, tone="na"))
 
-    completed = RM._sum_or_none([r.completed_tasks for r in exps])
+    reps = sum(r.reps_recorded for r in exps)
     failed = RM._sum_or_none([r.failed_tasks for r in exps])
-    if completed is not None:
-        kpis.append(Kpi("Tasks executed", f_int(completed), f"{f_int(failed, '0')} failed"))
+    if reps:
+        kpis.append(Kpi("Repetitions recorded", f_int(reps),
+                        f"{f_int(failed, '0')} failed task(s); task counts are per repetition"))
     else:
-        kpis.append(Kpi("Tasks executed", NA, "not recorded", available=False))
+        kpis.append(Kpi("Repetitions recorded", NA, "none recorded", available=False, tone="na"))
     return kpis
 
 
+# cell states: "yes" stored | "na" does not apply | "missing" not stored | "incl" | "short" (see coverage_row)
 COVERAGE_COLUMNS = ("Time", "Start-up", "CPU", "Memory", "Task times", "Worker data", "Overhead")
-# cell states: "yes" recorded | "na" the metric does not apply to this run | "missing" not recorded by the engine
 
 
 def coverage_row(r):
-    """[(column, state)] for one experiment: which measurements exist, so every N/A in the report is visible at once."""
+    """[(column, state)] for one experiment: which measurements exist, so every N/A in the report is visible at once.
+
+    States: yes | na (does not apply) | missing (not stored) | incl (start-up is part of the execution time) |
+    short (run too short for the CPU timer).
+    """
     seq = r.is_sequential
+    startup = "na" if seq else ("incl" if r.timing_includes_startup else
+                                ("yes" if r.startup_median is not None else "missing"))
+    cpu = "yes" if r.cpu_avg is not None else ("short" if r.cpu_note else "missing")
+    workers = "yes" if r.workers.available else ("na" if seq else "missing")
     return [("Time", "yes" if r.exec_median is not None else "missing"),
-            ("Start-up", "na" if seq else ("yes" if r.startup_median is not None else "missing")),
-            ("CPU", "yes" if r.cpu_avg is not None else "missing"),
+            ("Start-up", startup), ("CPU", cpu),
             ("Memory", "yes" if r.peak_memory_mb is not None else "missing"),
             ("Task times", "yes" if r.task_stats else "missing"),
-            ("Worker data", "yes" if r.workers.available else "missing"),
+            ("Worker data", workers),
             ("Overhead", "na" if seq else ("yes" if r.overhead is not None else "missing"))]
 
 
 def time_breakdown_rows(model):
     """Experiments whose stored overhead lets the compute phase be split into task work and overhead.
 
-    (row, startup or None, work, overhead). work = execution time - estimated overhead; rows where that would be
-    negative (inconsistent data) are left out rather than clamped.
+    (row, startup or None, work, overhead, startup_inside). ``work`` = everything in the timed phase that is neither
+    start-up nor estimated overhead (task work plus driver-side prep / merge); rows where that would be negative
+    (inconsistent data) are left out rather than clamped. When the engine times pool start-up together with the work
+    (``startup_inside`` True, graph multiprocessing) the start-up is a part of the execution time and is subtracted
+    from ``work``; otherwise it is a separate phase in front of it.
     """
     out = []
     for r in model.experiments:
         if r.is_sequential or r.overhead is None or r.exec_median is None:
             continue
-        work = r.exec_median - r.overhead
+        inside = bool(r.timing_includes_startup and r.startup_median is not None)
+        work = r.exec_median - r.overhead - (r.startup_median if inside else 0.0)
         if work < 0 or r.overhead < 0:
             continue
-        out.append((r, r.startup_median, work, r.overhead))
+        out.append((r, r.startup_median, work, r.overhead, inside))
     return out
+
+
+def worker_scaling(model, min_points=3):
+    """Speedup against the number of workers, per workload, ONLY where it can honestly be called scalability.
+
+    Returns ``(charts, notes)``. A chart needs at least ``min_points`` distinct worker counts in one workload (the
+    sequential baseline counts as 1 worker): two experiments (sequential + one parallel run) give two points, which
+    is a comparison, not a scaling curve. ``charts`` = [{label, series: {mode: [(workers, speedup)]}, max_workers}];
+    ``notes`` = one sentence per workload that does not qualify, saying how many worker counts it has.
+    """
+    charts, notes = [], []
+    for g in model.groups:
+        counts = sorted({int(r.data["n_workers"]) for r in g.rows if r.role in ("baseline", "compared")})
+        compared = [r for r in g.rows if r.role == "compared"]
+        if not compared:
+            continue
+        if len(counts) < min_points:
+            notes.append(f"{g.label}: {len(counts)} distinct worker count(s) ({', '.join(map(str, counts))}); at "
+                         f"least {min_points} are needed before a scalability curve is drawn.")
+            continue
+        base = [r for r in g.rows if r.role == "baseline"]
+        series = {}
+        for mode in ("multiprocessing", "distributed"):
+            best = {}
+            for r in compared:
+                if r.data["mode"] == mode:
+                    w = int(r.data["n_workers"])
+                    best[w] = max(best.get(w, 0.0), r.data["speedup"])
+            if best and base:
+                series[mode] = [(1, 1.0)] + sorted(best.items())
+        if series and len({w for pts in series.values() for w, _ in pts}) >= min_points:
+            charts.append({"label": g.label, "series": series, "max_workers": max(counts)})
+        else:
+            notes.append(f"{g.label}: no single execution mode has {min_points} distinct worker counts; "
+                         "no scalability curve is drawn.")
+    return charts, notes
+
+
+# Which measurements each engine records in the CURRENT code (verified by running every engine in every mode, see
+# the project's handover notes). "yes" = recorded, "in time" = start-up is part of the execution time,
+# "est." = the engine's own estimate, "no" = the engine does not record it, "-" = not applicable.
+SUPPORT_COLUMNS = ("Start-up", "Task times", "Worker data", "Overhead", "CPU / memory")
+SUPPORT_MATRIX = (
+    ("Graph Analytics \u00b7 sequential", ("-", "-", "-", "-", "yes")),
+    ("Graph Analytics \u00b7 multiprocessing", ("in time", "yes", "yes", "est.", "yes")),
+    ("Graph Analytics \u00b7 Dask", ("yes", "yes", "yes", "est.", "yes")),
+    ("K-Means \u00b7 sequential", ("-", "-", "-", "-", "yes")),
+    ("K-Means \u00b7 multiprocessing / Dask", ("yes", "yes", "yes", "est.", "yes")),
+    ("Monte Carlo \u00b7 all modes", ("yes", "yes", "yes", "est.", "yes (CPU system-wide)")),
+    ("Fault Tolerance demo \u00b7 Dask", ("yes", "yes", "yes", "no", "no")),
+)
 
 
 # ====================================================================== formatting shared by the PDF tables

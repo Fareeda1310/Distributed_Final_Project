@@ -14,6 +14,8 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator
 
+from .report_data import f_seconds
+
 DPI = 200
 FULL_W, HALF_W = 6.85, 3.35         # inches: page width 21 cm - 2 x 1.8 cm margins = 17.4 cm = 6.85 in
 
@@ -224,7 +226,10 @@ def comparison_dashboard(labels, modes, times, whiskers, workers, speedups, effi
             ax.errorbar(x, v, yerr=[[max(0.0, v - w[0])], [max(0.0, w[1] - v)]], color=INK, capsize=2.5,
                         linewidth=0.9, zorder=4)
     top = max(times + [w[1] for w in whiskers if w and w[1] is not None] + [0.0])
-    _value_labels(ax, xs, times, "{:.3g} s")
+    for x, v, w in zip(xs, times, whiskers):     # same unit format as the tables; clear of the whisker
+        y = w[1] if (w and w[0] is not None and w[1] is not None and w[1] > w[0]) else v
+        ax.annotate(f_seconds(v), (x, max(y, v)), xytext=(0, 3), textcoords="offset points", ha="center",
+                    va="bottom", fontsize=8, color=INK)
     _labels(ax, xs, labels, width * 1.35 / (1.35 + ncols - 1))
     ax.set_ylim(0, top * 1.2 if top > 0 else 1)
     ax.set_xlim(-0.6, len(times) - 0.4)
@@ -262,7 +267,7 @@ def comparison_dashboard(labels, modes, times, whiskers, workers, speedups, effi
         top = max([100 * efficiencies[i] for i in idx] + [100.0])
         ax.set_ylim(0, top * 1.2)
         ax.set_xlim(-0.6, len(idx) - 0.4)
-        ax.set_ylabel("Efficiency (speedup / workers)", fontsize=8.5)
+        ax.set_ylabel("Efficiency, % (speedup / workers)", fontsize=8.5)
         _title(ax, "Efficiency")
     if title:
         fig.suptitle(title, fontsize=10, fontweight="bold", color=INK, x=0.01, ha="left")
@@ -296,15 +301,15 @@ def resource_chart(labels, cpu_avg, cpu_peak, cpu_system, memory_mb, width=FULL_
                 continue
             hatch = HATCH_SYSTEM if system else None
             ax.barh(y + bh / 2, avg, bh, color="#2563eb", hatch=hatch, edgecolor="white", linewidth=0, zorder=3)
-            ax.annotate(f"{avg:.0f}%", (avg, y + bh / 2), xytext=(3, 0), textcoords="offset points", va="center",
+            ax.annotate(f"{avg:.1f}%", (avg, y + bh / 2), xytext=(3, 0), textcoords="offset points", va="center",
                         fontsize=7.5, color=INK)
             if peak is not None:
                 ax.barh(y - bh / 2, peak, bh, color="#93c5fd", hatch=hatch, edgecolor="white", linewidth=0, zorder=3)
-                ax.annotate(f"{peak:.0f}%", (peak, y - bh / 2), xytext=(3, 0), textcoords="offset points",
+                ax.annotate(f"{peak:.1f}%", (peak, y - bh / 2), xytext=(3, 0), textcoords="offset points",
                             va="center", fontsize=7.5, color=INK)
         top = max([v for v in cpu_avg if v is not None] + [v for v in cpu_peak if v is not None] + [1.0])
         ax.set_xlim(0, max(top * 1.22, 10))
-        ax.set_xlabel("CPU (% of whole machine)", fontsize=8.5)
+        ax.set_xlabel("CPU, % of all cores", fontsize=8.5)
         handles = [Patch(facecolor="#2563eb", label="CPU average"), Patch(facecolor="#93c5fd", label="CPU peak")]
         if any(cpu_system[i] for i, v in enumerate(cpu_avg) if v is not None):
             handles.append(Patch(facecolor="#e5e7eb", hatch=HATCH_SYSTEM, edgecolor="#6b7280",
@@ -332,36 +337,48 @@ def resource_chart(labels, cpu_avg, cpu_peak, cpu_system, memory_mb, width=FULL_
     return _png(fig)
 
 
-def time_breakdown_chart(labels, startup, work, overhead, width=FULL_W, height=None):
-    """Horizontal stacked bars: pool start-up | task work | estimated non-compute overhead.
+def time_breakdown_chart(labels, startup, work, overhead, inside=None, width=FULL_W, height=None):
+    """Horizontal stacked bars: pool / cluster start-up | compute and driver work | estimated non-compute overhead.
 
-    Only experiments with an overhead value are drawn. ``work`` = compute phase - overhead, so
-    work + overhead = the stored execution time; start-up is reported separately by the engine and is stacked in
-    front (None = not recorded, drawn as nothing and said so in the caption).
+    ``work`` = the timed phase minus the estimated overhead (minus the start-up when the engine times it together
+    with the work, ``inside`` True for that row). So for an ``inside`` row the whole bar is the execution time, and
+    for the other rows the start-up is a separate phase stacked in front of the execution time. ``startup`` None =
+    not recorded (nothing is drawn for it). The legend sits below the plot so it never covers a bar.
     """
+    from matplotlib.patches import Patch
     n = len(labels)
-    height = height or max(1.5, 0.55 * n + 1.0)
+    inside = inside or [False] * n
+    height = height or max(1.9, 0.5 * n + 1.35)
     fig, (ax,) = _panels(width, height, 1)
     ax.grid(False)
     ax.grid(True, axis="x", color=GRID, linewidth=0.6)
     ys = list(range(n))[::-1]
-    for y, st, wk, ov in zip(ys, startup, work, overhead):
+    for y, st, wk, ov, ins in zip(ys, startup, work, overhead, inside):
         left = 0.0
-        for value, color in ((st, "#94a3b8"), (wk, "#2563eb"), (ov, "#ea580c")):
+        for value, color, hatch in ((st, "#94a3b8", "///" if ins else None), (wk, "#2563eb", None),
+                                    (ov, "#ea580c", None)):
             if value is not None and value > 0:
-                ax.barh(y, value, left=left, color=color, height=0.55, zorder=3)
+                ax.barh(y, value, left=left, color=color, height=0.55, zorder=3, hatch=hatch,
+                        edgecolor="white" if hatch else color, linewidth=0)
                 left += value
-        ax.annotate(f"{left:.3g} s", (left, y), xytext=(4, 0), textcoords="offset points", va="center", fontsize=8,
-                    color=INK)
+        ax.annotate(f"{f_seconds(left)}", (left, y), xytext=(4, 0), textcoords="offset points", va="center",
+                    fontsize=8, color=INK)
     ax.set_yticks(ys)
     ax.set_yticklabels(labels, fontsize=8)
+    ax.set_ylim(-0.7, n - 0.3)
     ax.set_xlabel("Seconds", fontsize=8.5)
-    ax.set_xlim(0, max(((s or 0) + w + o) for s, w, o in zip(startup, work, overhead)) * 1.15)
-    from matplotlib.patches import Patch
-    ax.legend(handles=[Patch(color="#94a3b8", label="pool start-up (separate phase)"),
-                       Patch(color="#2563eb", label="task work (estimated)"),
-                       Patch(color="#ea580c", label="non-compute overhead (estimate)")],
-              fontsize=7.5, frameon=False, loc="lower right")
+    ax.set_xlim(0, max(((s or 0) + w + o) for s, w, o in zip(startup, work, overhead)) * 1.18)
+    handles = [Patch(color="#94a3b8", label="pool / cluster start-up"),
+               Patch(facecolor="#94a3b8", hatch="///", edgecolor="white", label="start-up inside the timed phase"),
+               Patch(color="#2563eb", label="compute + driver work"),
+               Patch(color="#ea580c", label="non-compute overhead (estimate)")]
+    keep = [h for h in handles if not (h.get_label().startswith("pool") and all(inside))
+            and not (h.get_label().startswith("start-up inside") and not any(inside))]
+    try:
+        fig.legend(handles=keep, fontsize=7.5, frameon=False, loc="outside lower center", ncols=len(keep),
+                   handlelength=1.4, columnspacing=1.2)
+    except ValueError:
+        ax.legend(handles=keep, fontsize=7.5, frameon=False, loc="lower right")
     _title(ax, "Where the time goes")
     return _png(fig)
 
@@ -400,37 +417,59 @@ def task_profile_chart(values, title, width=FULL_W, height=2.5):
     return _png(fig)
 
 
-def utilization_grid(panels, width=FULL_W, ncols=2):
-    """Small multiples of per-worker utilization. ``panels``: [(title, [worker labels], [utilization 0..1])].
+def _pct_text(v):
+    """0.4 % keeps its decimal; 37 % does not."""
+    return f"{v:.1f}%" if v < 10 else f"{v:.0f}%"
 
-    One panel per experiment, horizontal bars (worker ids stay readable), common 0-100 % axis so panels are
-    comparable; only real, observed workers are drawn.
+
+def utilization_grid(panels, width=FULL_W, ncols=2):
+    """Small multiples of per-worker utilization. ``panels``: [(title, [worker labels], [utilization 0..1], [tasks|None])].
+
+    One panel per experiment, horizontal bars (worker ids stay readable), ONE common axis for all panels so they are
+    comparable. The axis is 0-100 % when any worker is busy for at least half of the compute phase; otherwise it is
+    shortened to the largest value (rounded up) so that low but real utilizations stay visible; the returned
+    ``axis_max`` (percent) says which. Only real, observed workers are drawn; a worker's task count is added to its
+    label when the record stores it.
     """
     n = len(panels)
     nrows = (n + ncols - 1) // ncols
-    row_h = max(1.35, max(0.28 * len(p[1]) for p in panels) + 0.95)
+    row_h = max(1.45, max(0.30 * len(p[1]) for p in panels) + 1.05)
+    top = 100 * max((u for p in panels for u in p[2]), default=0.0)
+    axis_max = 100 if top >= 50 else max(1.0, float(-(-top * 1.4 // 1)))
     fig = Figure(figsize=(width, row_h * nrows), dpi=DPI, facecolor="white", layout="constrained")
     axes = fig.subplots(nrows, ncols, squeeze=False)
     for k, ax in enumerate(axes.flat):
         if k >= n:
             ax.set_visible(False)
             continue
-        title, labels, util = panels[k]
+        title, labels, util, tasks = panels[k]
         _style(ax, "x")
         ys = list(range(len(labels)))[::-1]
         pct = [100 * u for u in util]
         ax.barh(ys, pct, color="#2563eb", height=0.62, zorder=3)
-        for y, v in zip(ys, pct):
-            ax.annotate(f"{v:.0f}%", (v, y), xytext=(3, 0), textcoords="offset points", va="center", fontsize=8,
-                        color=INK)
-        ax.axvline(100, color="#94a3b8", linewidth=0.8, linestyle="--", zorder=2)
+        for y, v, t in zip(ys, pct, tasks):
+            text = _pct_text(v) + (f" \u00b7 {t} task{'s' if t != 1 else ''}" if t is not None else "")
+            ax.annotate(text, (v, y), xytext=(3, 0), textcoords="offset points", va="center", fontsize=7.5, color=INK)
+        if axis_max == 100:
+            ax.axvline(100, color="#94a3b8", linewidth=0.8, linestyle="--", zorder=2)
         ax.set_yticks(ys)
         ax.set_yticklabels(labels, fontsize=8)
-        ax.set_xlim(0, 118)
-        ax.set_xticks([0, 25, 50, 75, 100])
+        ax.set_ylim(-0.7, len(labels) - 0.3)
+        ax.set_xlim(0, axis_max * 1.55 if axis_max < 100 else 135)
+        ax.set_xticks([0, 25, 50, 75, 100] if axis_max == 100 else
+                      [t for t in _nice_ticks(axis_max)])
         ax.set_xlabel("Utilization (% of compute phase)", fontsize=8)
         ax.set_title(title, fontsize=8.5, fontweight="bold", color=INK, loc="left", pad=5)
-    return _png(fig), row_h * nrows
+    return _png(fig), row_h * nrows, axis_max
+
+
+def _nice_ticks(axis_max):
+    step = 1 if axis_max <= 5 else 2 if axis_max <= 10 else 5 if axis_max <= 25 else 10
+    ticks, v = [], 0
+    while v <= axis_max + 1e-9:
+        ticks.append(v)
+        v += step
+    return ticks
 
 
 def task_box_chart(labels, series, width=FULL_W):
@@ -445,10 +484,14 @@ def task_box_chart(labels, series, width=FULL_W):
     ax.grid(False)
     ax.grid(True, axis="x", color=GRID, linewidth=0.6)
     ys = list(range(n))[::-1]
-    bp = ax.boxplot(data, positions=ys, vert=False, widths=0.55, patch_artist=True, manage_ticks=False,
-                    flierprops=dict(marker="o", markersize=3, markerfacecolor="#ea580c", markeredgewidth=0),
-                    medianprops=dict(color="#0f2a47", linewidth=1.6), whiskerprops=dict(color="#64748b", linewidth=1),
-                    capprops=dict(color="#64748b", linewidth=1))
+    box_kw = dict(positions=ys, widths=0.55, patch_artist=True, manage_ticks=False,
+                  flierprops=dict(marker="o", markersize=3, markerfacecolor="#ea580c", markeredgewidth=0),
+                  medianprops=dict(color="#0f2a47", linewidth=1.6), whiskerprops=dict(color="#64748b", linewidth=1),
+                  capprops=dict(color="#64748b", linewidth=1))
+    try:                                          # matplotlib >= 3.10: `vert` is deprecated (removed in 3.13)
+        bp = ax.boxplot(data, orientation="horizontal", **box_kw)
+    except TypeError:                             # older matplotlib has no `orientation`
+        bp = ax.boxplot(data, vert=False, **box_kw)
     for box in bp["boxes"]:
         box.set(facecolor="#bfdbfe", edgecolor="#2563eb", linewidth=1, zorder=3)
     meds = [median(d) for d in data]
