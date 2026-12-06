@@ -1,0 +1,4 @@
+# GUI-only dependencies. Install with:  pip install -r gui/requirements.txt
+-r ../requirements.txt
+customtkinter>=5.2
+reportlab>=4.0
