@@ -1,0 +1,76 @@
+{
+  "id": "exp_20261205_154905_8ee0",
+  "name": "exp_20261205_154905_8ee0",
+  "created_at": "2026-12-05T15:49:05",
+  "config": {
+    "engine": "monte_carlo",
+    "mode": "sequential",
+    "data_size": 100000,
+    "n_workers": 1,
+    "chunk_size": null,
+    "scheduling": "dynamic",
+    "repetitions": 1,
+    "seed": 42,
+    "algorithm": null,
+    "params": {},
+    "name": ""
+  },
+  "status": "completed",
+  "error": null,
+  "records": [
+    {
+      "engine": "monte_carlo",
+      "experiment": "exp_20261205_154905_8ee0",
+      "mode": "sequential",
+      "scheduling": "dynamic",
+      "n_workers": 1,
+      "data_size": 100000,
+      "chunk_size": 10000,
+      "n_tasks": 10,
+      "status": "completed",
+      "fault_injected": false,
+      "execution_time": 0.09345899999607354,
+      "startup_time": 0.0,
+      "total_time": 0.09345899999607354,
+      "data_load_time": null,
+      "avg_cpu_percent": 15.0,
+      "peak_cpu_percent": 15.0,
+      "cpu_seconds": null,
+      "cores_used": null,
+      "peak_memory_mb": 101.90234375,
+      "memory_increase_mb": 2.3046875,
+      "memory_limit_mb": null,
+      "memory_peak_ratio": null,
+      "completed_tasks": 10,
+      "failed_tasks": 0,
+      "communication_overhead": 0.0,
+      "overhead_fraction": 0.0,
+      "load_imbalance": 1.0,
+      "avg_task_time": 0.006162539999058936,
+      "min_task_time": 0.005357799993362278,
+      "max_task_time": 0.009631599998101592,
+      "task_times": [
+        0.009631599998101592,
+        0.006214900000486523,
+        0.005992500009597279,
+        0.0058870999928331,
+        0.005868899999768473,
+        0.005722399990190752,
+        0.005632500004139729,
+        0.005740199994761497,
+        0.005357799993362278,
+        0.005577500007348135
+      ],
+      "worker_busy": {
+        "pid-16460": 0.06162539999058936
+      },
+      "worker_utilization": {
+        "pid-16460": 0.6676453317047036
+      },
+      "task_records": null,
+      "extra": {}
+    }
+  ],
+  "fault_events": [],
+  "wall_time": 0.5166610999876866
+}

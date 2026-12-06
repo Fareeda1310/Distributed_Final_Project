@@ -1,0 +1,63 @@
+{
+  "id": "exp_20261205_223537_7279",
+  "name": "exp_20261205_223537_7279",
+  "created_at": "2026-12-05T22:35:37",
+  "config": {
+    "engine": "graph",
+    "mode": "multiprocessing",
+    "data_size": 5000,
+    "n_workers": 2,
+    "chunk_size": null,
+    "scheduling": "dynamic",
+    "repetitions": 1,
+    "seed": 42,
+    "algorithm": "degree",
+    "params": {},
+    "name": ""
+  },
+  "status": "completed",
+  "error": null,
+  "records": [
+    {
+      "engine": "graph_degree",
+      "experiment": "exp_20261205_223537_7279",
+      "mode": "multiprocessing",
+      "scheduling": null,
+      "n_workers": 2,
+      "data_size": 5000,
+      "chunk_size": 2500,
+      "n_tasks": 2,
+      "status": "completed",
+      "fault_injected": false,
+      "execution_time": 0.5115249000082258,
+      "startup_time": null,
+      "total_time": null,
+      "data_load_time": null,
+      "avg_cpu_percent": 10.676465570878104,
+      "peak_cpu_percent": 16.12287436050072,
+      "cpu_seconds": 0.90625,
+      "cores_used": 1.7082344913404968,
+      "peak_memory_mb": 125.5390625,
+      "memory_increase_mb": 61.04296875,
+      "memory_limit_mb": null,
+      "memory_peak_ratio": null,
+      "completed_tasks": 2,
+      "failed_tasks": 0,
+      "communication_overhead": null,
+      "overhead_fraction": null,
+      "load_imbalance": null,
+      "avg_task_time": null,
+      "min_task_time": null,
+      "max_task_time": null,
+      "task_times": null,
+      "worker_busy": null,
+      "worker_utilization": null,
+      "task_records": null,
+      "extra": {
+        "iterations": null
+      }
+    }
+  ],
+  "fault_events": [],
+  "wall_time": 0.8047704999917187
+}
