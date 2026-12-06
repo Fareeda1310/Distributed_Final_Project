@@ -6,6 +6,7 @@
 import time
 
 import pytest
+from performance.adapters import MEASUREMENT_SCHEMA
 
 from performance import (
     PerformanceMonitor, profile_call, speedup, efficiency, karp_flatt, amdahl_max_speedup,
@@ -181,7 +182,7 @@ def _records():
 
 def test_make_record_validation_and_extra():
     r = make_record("e", "distributed", 2, 10, 1.5, foo=1)
-    assert r["extra"] == {"foo": 1} and r["chunk_size"] is None
+    assert r["extra"] == {"foo": 1, "measurement_schema": MEASUREMENT_SCHEMA} and r["chunk_size"] is None
     with pytest.raises(ValueError):
         make_record("e", "gpu", 1, 10, 1.0)
 
@@ -257,3 +258,208 @@ def test_monte_carlo_adapter():
     assert rec["engine"] == "monte_carlo" and rec["mode"] == "multiprocessing"
     assert rec["data_size"] == 20_000 and rec["n_tasks"] == 4
     assert rec["completed_tasks"] == 4 and len(rec["task_times"]) == 4
+
+
+# ============================================================================= audit fixes (F-02 ... F-16)
+import math
+import multiprocessing as mp
+import os
+from types import SimpleNamespace
+
+
+def _rec(mode, workers, t, **kw):
+    return make_record("e", mode, workers, 1000, t, **kw)
+
+
+def _raw(mode, workers, t, **kw):
+    """A record as an OLD result file could contain it (bypasses make_record validation)."""
+    r = _rec(mode, workers, 1.0, **kw)
+    r["execution_time"] = t
+    return r
+
+
+# ---- F-02: invalid values ------------------------------------------------------
+@pytest.mark.parametrize("bad_time", [0, -1, float("nan"), float("inf")])
+def test_make_record_rejects_bad_time(bad_time):
+    with pytest.raises(ValueError):
+        make_record("e", "multiprocessing", 2, 10, bad_time)
+
+
+@pytest.mark.parametrize("mode,workers", [("multiprocessing", 0), ("distributed", -3), ("sequential", 8),
+                                          ("multiprocessing", 1.5), ("multiprocessing", True)])
+def test_make_record_rejects_bad_workers(mode, workers):
+    with pytest.raises(ValueError):
+        make_record("e", mode, workers, 10, 1.0)
+
+
+def test_make_record_rejects_bad_status():
+    with pytest.raises(ValueError):
+        _rec("distributed", 2, 1.0, status="weird")
+
+
+def test_build_comparison_never_crashes_on_bad_records():
+    pytest.importorskip("pandas")
+    from performance.analysis import build_comparison
+    records = [_raw("sequential", 1, 0.0), _raw("multiprocessing", 2, 1.0),
+               _raw("multiprocessing", 4, float("inf")), _raw("distributed", 2, float("nan")),
+               _rec("sequential", 1, 2.0), _rec("multiprocessing", 2, 1.0)]
+    df = build_comparison(records)
+    good = df[(df["mode"] == "multiprocessing") & (df["n_workers"] == 2)].iloc[0]
+    assert good["speedup"] == pytest.approx(2.0)
+    assert df.attrs["excluded"] == 3
+
+
+# ---- F-05: partial runs, outliers, baselines ------------------------------------
+def test_partial_failed_and_fault_injected_runs_are_excluded():
+    pytest.importorskip("pandas")
+    from performance.analysis import build_comparison
+    records = [_rec("sequential", 1, 4.0), _rec("multiprocessing", 2, 2.0),
+               _rec("multiprocessing", 2, 9.0, status="partial", failed_tasks=3),
+               _rec("multiprocessing", 2, 8.0, fault_injected=True),
+               _rec("multiprocessing", 2, 7.0, failed_tasks=1)]
+    df = build_comparison(records)
+    row = df[df["mode"] == "multiprocessing"].iloc[0]
+    assert row["execution_time"] == 2.0 and row["speedup"] == pytest.approx(2.0) and row["repetitions"] == 1
+    assert df.attrs["excluded"] == 3
+    full = build_comparison(records, include_partial=True)                   # inspection mode keeps them
+    assert full[full["mode"] == "multiprocessing"].iloc[0]["repetitions"] == 4
+
+
+def test_median_resists_an_outlier():
+    pytest.importorskip("pandas")
+    from performance.analysis import build_comparison
+    records = [_rec("sequential", 1, t) for t in (10, 10, 40)] + [_rec("multiprocessing", 2, 5.0)]
+    df = build_comparison(records)
+    seq = df[df["mode"] == "sequential"].iloc[0]
+    assert seq["execution_time"] == 10 and seq["execution_time_max"] == 40 and seq["repetitions"] == 3
+    assert df[df["mode"] == "multiprocessing"].iloc[0]["speedup"] == pytest.approx(2.0)
+
+
+def test_baseline_matches_chunk_size():
+    pytest.importorskip("pandas")
+    from performance.analysis import build_comparison
+    records = [_rec("sequential", 1, 10.0, chunk_size=1000), _rec("sequential", 1, 3.0, chunk_size=50000),
+               _rec("multiprocessing", 2, 5.0, chunk_size=1000)]
+    df = build_comparison(records)
+    assert df[df["mode"] == "multiprocessing"].iloc[0]["speedup"] == pytest.approx(2.0)   # not 3.0 / 5.0
+
+
+def test_amdahl_ceiling_column():
+    pytest.importorskip("pandas")
+    from performance.analysis import build_comparison
+    df = build_comparison([_rec("sequential", 1, 8.0), _rec("multiprocessing", 4, 4.0)])
+    row = df[df["mode"] == "multiprocessing"].iloc[0]
+    assert row["serial_fraction"] == pytest.approx(karp_flatt(2.0, 4))
+    assert row["speedup_limit"] == pytest.approx(1.0 / row["serial_fraction"])
+
+
+# ---- F-03: real memory peak -------------------------------------------------------
+def _spike_100mb():
+    block = bytearray(100 * 1024 * 1024)
+    time.sleep(0.12)
+    del block
+
+
+def test_short_memory_spike_is_not_missed():
+    with PerformanceMonitor(interval=0.05) as m:
+        _spike_100mb()
+    assert m.summary()["memory_increase_mb"] > 80
+
+
+# ---- F-07: process CPU ------------------------------------------------------------
+def test_cpu_seconds_are_those_of_the_experiment():
+    ncpu = os.cpu_count() or 1
+    with PerformanceMonitor(interval=0.05) as m:
+        cpu_task(3_000_000)
+    s = m.summary()
+    assert s["cpu_seconds"] > 0.1
+    assert 0 < s["cores_used"] <= ncpu and 0 <= s["avg_cpu_percent"] <= 100
+    assert "system_cpu_avg_percent" in s
+
+
+def _sleepy(_):
+    time.sleep(0.4)
+
+
+# ---- F-08: worker counting --------------------------------------------------------
+def test_worker_count_ignores_the_resource_tracker():
+    ctx = mp.get_context("spawn")                 # spawn starts a resource_tracker child too
+    with PerformanceMonitor(interval=0.05) as m:
+        with ctx.Pool(2) as pool:
+            pool.map(_sleepy, range(2))
+    assert m.summary()["max_active_workers"] == 2
+
+
+def test_profile_call_accepts_worker_counter():
+    _, perf = profile_call(cpu_task, 100_000, workers_fn=lambda: 5, total_tasks=3)
+    assert perf["max_active_workers"] == 5 and perf["total_tasks"] == 3
+
+
+def test_broken_worker_counter_is_logged_not_silent(caplog):
+    def broken():
+        raise RuntimeError("no scheduler")
+    with caplog.at_level("WARNING"):
+        with PerformanceMonitor(interval=0.02, workers_fn=broken) as m:
+            time.sleep(0.1)
+    assert m.summary()["max_active_workers"] == 0
+    assert sum("workers_fn failed" in r.message for r in caplog.records) == 1      # once, not per sample
+
+
+# ---- F-16: bounded history --------------------------------------------------------
+def test_sample_history_is_bounded():
+    with PerformanceMonitor(interval=0.002, max_samples=10) as m:
+        time.sleep(0.2)
+    assert len(m.samples) <= 10 and m.summary()["elapsed"] >= 0.2
+
+
+# ---- F-09: memory limit -----------------------------------------------------------
+def test_memory_peak_ratio_and_client_helper():
+    from performance import memory_limit_from_client
+    r = _rec("distributed", 2, 1.0, peak_memory_mb=900.0, memory_limit_mb=1000.0)
+    assert r["memory_peak_ratio"] == pytest.approx(0.9)
+    fake = SimpleNamespace(scheduler_info=lambda: {"workers": {"a": {"memory_limit": 1024 ** 3},
+                                                               "b": {"memory_limit": 1024 ** 3}}})
+    assert memory_limit_from_client(fake) == pytest.approx(2048.0)
+    assert memory_limit_from_client(object()) is None
+
+
+# ---- F-04 / F-13 / F-01: adapters ------------------------------------------------
+def test_timing_contract_total_is_startup_plus_execution():
+    r = _rec("distributed", 2, 2.0, startup_time=1.5)
+    assert r["total_time"] == pytest.approx(3.5)
+
+
+def test_graph_adapter_reads_startup_status_and_tasks():
+    from performance import record_from_graph_result
+    res = SimpleNamespace(mode="Dask", num_processes=2, execution_time_seconds=0.5, num_chunks=4,
+                          overhead={"measured": {"cluster_create_seconds": 1.2}}, iterations_run=7)
+    r = record_from_graph_result(res, 100)
+    assert r["mode"] == "distributed" and r["startup_time"] == 1.2 and r["total_time"] == pytest.approx(1.7)
+    assert r["completed_tasks"] == 4 and r["failed_tasks"] == 0 and r["status"] == "completed"
+    seq = SimpleNamespace(mode="sequential", num_processes=4, execution_time_seconds=0.1, num_chunks=1, overhead={})
+    assert record_from_graph_result(seq, 100)["n_workers"] == 1
+
+
+def test_kmeans_adapter_maps_dask_and_sequential():
+    from performance import record_from_kmeans
+    run = SimpleNamespace(mode="Dask", n_workers=4, n_rows=10_000, execution_time=2.0, startup_time=1.0,
+                          chunk_size=2_500, n_chunks=4, iterations=12, converged=True, inertia=5.0,
+                          n_clusters=3, transfer_time=0.1)
+    r = record_from_kmeans(run, perf={"peak_memory_mb": 300.0, "cores_used": 3.2}, data_load_time=0.4)
+    assert r["engine"] == "kmeans" and r["mode"] == "distributed" and r["n_workers"] == 4
+    assert r["data_size"] == 10_000 and r["total_time"] == pytest.approx(3.0) and r["data_load_time"] == 0.4
+    assert r["extra"]["iterations"] == 12 and r["peak_memory_mb"] == 300.0
+    run.mode, run.n_workers = "Sequential", 4
+    assert record_from_kmeans(run)["n_workers"] == 1
+
+
+# ---- F-15: scheduling timing ------------------------------------------------------
+def test_static_start_is_synchronised():
+    r = run_static(cpu_task, [20_000] * 8, 2, "round_robin")
+    assert min(t["start"] for t in r["task_records"]) >= -1e-3       # nothing before the common start
+    assert r["startup_time"] >= 0 and r["total_time"] >= r["wall_time"]
+
+
+def test_dynamic_wall_excludes_pool_startup():
+    r = run_dynamic(cpu_task, [20_000] * 8, 2)
+    assert r["startup_time"] > 0 and min(t["start"] for t in r["task_records"]) >= -1e-3

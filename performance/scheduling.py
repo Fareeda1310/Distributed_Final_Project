@@ -25,6 +25,7 @@ import multiprocessing as mp
 import os
 import queue as queue_module
 import random
+import threading
 import time
 
 from .metrics import (communication_overhead, coefficient_of_variation,
@@ -95,17 +96,23 @@ def estimated_makespan(assignment, costs):
 
 # --------------------------------------------------------------------------- worker side
 def _timed_call(func, task_id, payload):
-    start = time.time()
+    # perf_counter is monotonic and shared by all processes of the machine
+    start = time.perf_counter()
     try:
         value, error = func(payload), None
     except Exception as exc:                      # a failed task must not kill the run
         value, error = None, repr(exc)
     return {"task_id": task_id, "pid": os.getpid(), "start": start,
-            "end": time.time(), "result": value, "error": error}
+            "end": time.perf_counter(), "result": value, "error": error}
 
 
-def _static_worker(func, batch, out_queue, worker_index):
-    out_queue.put((worker_index, [_timed_call(func, tid, p) for tid, p in batch]))
+def _noop(_):
+    return None
+
+
+def _static_worker(func, batch, out_queue, worker_index, barrier):
+    barrier.wait()                                # all workers start together: process start-up
+    out_queue.put((worker_index, [_timed_call(func, tid, p) for tid, p in batch]))   # is not "idle time"
 
 
 def _dynamic_call(args):
@@ -116,17 +123,25 @@ def _dynamic_call(args):
 # --------------------------------------------------------------------------- runners
 def run_static(func, payloads, n_workers, strategy="block", costs=None):
     """Static scheduling: the assignment is fixed before any task starts."""
-    t_begin = time.time()
+    t_begin = time.perf_counter()
     n_tasks = len(payloads)
     groups = assign_tasks(n_tasks, n_workers, strategy, costs)
 
     out_queue = mp.Queue()
+    barrier = mp.Barrier(n_workers + 1)
     processes = []
     for w, group in enumerate(groups):
         batch = [(i, payloads[i]) for i in group]
-        proc = mp.Process(target=_static_worker, args=(func, batch, out_queue, w))
+        proc = mp.Process(target=_static_worker, args=(func, batch, out_queue, w, barrier))
         proc.start()
         processes.append(proc)
+    try:
+        barrier.wait(timeout=60)                  # released when every worker is running
+    except threading.BrokenBarrierError:
+        for proc in processes:
+            proc.terminate()
+        raise RuntimeError("static workers did not start in time")
+    t0 = time.perf_counter()
 
     records, owner, received = [], {}, 0
     while received < len(processes):
@@ -143,16 +158,18 @@ def run_static(func, payloads, n_workers, strategy="block", costs=None):
     for proc in processes:
         proc.join()
 
-    return _build_result("static", strategy, n_workers, n_tasks, records, owner, t_begin)
+    return _build_result("static", strategy, n_workers, n_tasks, records, owner, t_begin, t0)
 
 
 def run_dynamic(func, payloads, n_workers, chunksize=1):
     """Dynamic scheduling: a free worker takes the next task from the queue."""
-    t_begin = time.time()
+    t_begin = time.perf_counter()
     n_tasks = len(payloads)
     jobs = [(func, i, payloads[i]) for i in range(n_tasks)]
 
     with mp.Pool(n_workers) as pool:
+        pool.map(_noop, range(n_workers * 2), chunksize=1)   # warm-up: workers exist before timing
+        t0 = time.perf_counter()
         records = list(pool.imap_unordered(_dynamic_call, jobs, chunksize=chunksize))
 
     pids = []
@@ -161,18 +178,16 @@ def run_dynamic(func, payloads, n_workers, chunksize=1):
             pids.append(r["pid"])
     owner = {r["task_id"]: pids.index(r["pid"]) for r in records}
 
-    return _build_result("dynamic", "dynamic", n_workers, n_tasks, records, owner, t_begin)
+    return _build_result("dynamic", "dynamic", n_workers, n_tasks, records, owner, t_begin, t0)
 
 
-def _build_result(scheduling, strategy, n_workers, n_tasks, records, owner, t_begin):
-    total_time = time.time() - t_begin
+def _build_result(scheduling, strategy, n_workers, n_tasks, records, owner, t_begin, t0):
+    total_time = time.perf_counter() - t_begin
     ok = [r for r in records if r["error"] is None]
-
-    if records:
-        t0 = min(r["start"] for r in records)
-        wall = max(r["end"] for r in records) - t0          # makespan of the work itself
-    else:
-        t0, wall = t_begin, 0.0
+    if records:                                   # a worker may resume a few microseconds before the parent
+        t0 = min(t0, min(r["start"] for r in records))   # notes the common start: never a negative start
+    # makespan: from the moment all workers were ready to the end of the last task
+    wall = max(r["end"] for r in records) - t0 if records else 0.0
 
     busy = {w: 0.0 for w in range(n_workers)}
     task_records = []
@@ -192,7 +207,7 @@ def _build_result(scheduling, strategy, n_workers, n_tasks, records, owner, t_be
     return {
         "scheduling": scheduling, "strategy": strategy,
         "n_workers": n_workers, "n_tasks": n_tasks,
-        "wall_time": wall, "total_time": total_time, "startup_time": max(0.0, total_time - wall),
+        "wall_time": wall, "total_time": total_time, "startup_time": max(0.0, t0 - t_begin),
         "completed_tasks": len(ok), "failed_tasks": n_tasks - len(ok),
         "task_records": task_records, "worker_busy": busy,
         "utilization": worker_utilization(busy, wall) if wall > 0 else {w: 0.0 for w in busy},

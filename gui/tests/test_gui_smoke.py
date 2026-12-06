@@ -45,8 +45,10 @@ def test_startup_and_sidebar_navigation(app):
 
 def test_only_available_engines_are_offered(app):
     cs = app.screens["configure"]
-    assert [e.key for e in cs._available] == ["graph", "monte_carlo"]
-    assert "K-Means" in cs.unavail.cget("text") and "Fault Tolerance" in cs.unavail.cget("text")
+    # K-Means and the fault-tolerance demo are real, registered engines, so every engine is offered
+    assert [e.key for e in cs._available] == ["kmeans", "graph", "monte_carlo", "fault_tolerance"]
+    assert cs.unavail.cget("text") == ""
+    cs.select_engine("graph")
     assert [l for _, l in cs.engine.algorithms] == ["PageRank", "Degree centrality", "BFS", "Shortest path"]
     cs.select_engine("monte_carlo")
     assert cs.algo_fixed.cget("text").startswith("Operation:")
@@ -80,7 +82,7 @@ def test_reset_restores_defaults(app):
     cs = app.screens["configure"]
     cs.select_engine("monte_carlo"); cs.size_field.set("123"); cs.seed_field.set("9")
     cs.reset()
-    assert cs.engine.key == "graph" and cs.seed_field.get() == "42" and cs.size_field.get() == "5,000"
+    assert cs.engine.key == "kmeans" and cs.seed_field.get() == "42" and cs.size_field.get() == "100,000"
 
 
 def test_run_from_ui_locks_inputs_prevents_duplicates_and_completes(app):
@@ -109,6 +111,7 @@ def test_failed_run_shows_error(app, monkeypatch):
     from experiment_manager import runners
     monkeypatch.setitem(runners.ENGINES, "graph", lambda c, p=None, s=None: (_ for _ in ()).throw(OSError("disk")))
     cs = app.screens["configure"]
+    cs.select_engine("graph")
     cs.size_field.set("500")
     assert cs.start().ok
     wait_idle(app.controller)
@@ -118,5 +121,6 @@ def test_failed_run_shows_error(app, monkeypatch):
 
 def test_dataset_file_inspection_in_ui(app):
     cs = app.screens["configure"]
+    cs.select_engine("graph")
     info = cs.inspect_file("data/financial_analytics_dataset/network_edges.csv")
     assert info["ok"] and "graph edge list" in cs.file_info.cget("text") and "NOT" not in "" and "run will use" in cs.file_info.cget("text")

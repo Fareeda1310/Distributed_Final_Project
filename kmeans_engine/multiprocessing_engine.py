@@ -3,6 +3,7 @@ import time
 
 from . import kmeans_core
 from .driver import fit_kmeans, package_run
+from .task_timing import TaskLog
 
 READY_TIMEOUT_SECONDS = 120
 _READY_BARRIER = None
@@ -40,9 +41,11 @@ def run_multiprocessing_kmeans(data, initial_centroids, n_workers, chunk_size, m
         initargs=(data, ready_barrier),
     )
 
+    task_log = TaskLog(n_workers)
+
     def collect_statistics(centroids, return_labels):
         tasks = [(start, end, centroids, return_labels) for start, end in chunk_bounds]
-        return pool.starmap(kmeans_core.compute_range_statistics, tasks, chunksize=1)
+        return task_log.run(lambda: pool.starmap(kmeans_core.compute_range_statistics_timed, tasks, chunksize=1))
 
     try:
         pool.map(_wait_until_ready, range(n_workers), chunksize=1)
@@ -60,5 +63,5 @@ def run_multiprocessing_kmeans(data, initial_centroids, n_workers, chunk_size, m
     return package_run(
         "multiprocessing", outcome, data, initial_centroids, execution_time, startup_time,
         n_workers=n_workers, n_chunks=len(chunk_bounds), chunk_size=resolved_chunk_size,
-        max_iterations=max_iterations, tolerance=tolerance,
+        max_iterations=max_iterations, tolerance=tolerance, task_log=task_log,
     )

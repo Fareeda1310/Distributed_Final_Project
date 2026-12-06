@@ -80,12 +80,14 @@ except ImportError:  # pragma: no cover - exercised only on machines without Num
 
 from ._parallel_utils import (
     make_ranges,
+    make_task_records,
     managed_pool,
     pool_scope,
     pickle_cost,
     require_finite_number,
     require_graph,
     require_positive_int,
+    task_seconds,
     validate_parallel_params,
 )
 from .data_loading import GraphData, NodeId
@@ -108,6 +110,8 @@ class PageRankResult:
     num_chunks: int = 1
     # See DegreeCentralityResult.overhead: groups "measured" / "estimated".
     overhead: Dict[str, Dict[str, float]] = field(default_factory=dict)
+    # One entry per executed task over ALL iterations: {"worker": "pid-N", "seconds": s} (parallel modes)
+    task_records: List[Dict[str, Any]] = field(default_factory=list)
 
     @property
     def scores_sum(self) -> float:
@@ -245,7 +249,7 @@ def shared_rank_task(task):
     t = time.perf_counter()
     v = _shared.attach(token, n, nnz)
     _rank_range_into(start, end, v["off"], v["nbr"], v["contrib"], base, damping, v["out"])
-    return start, time.perf_counter() - t
+    return start, task_seconds(t)
 
 
 def _warm_worker() -> None:
@@ -371,7 +375,7 @@ def _pagerank_task(task):
     start, end, contrib, base, damping = task
     t = time.perf_counter()
     out = _rank_range(start, end, _W_OFFSETS, _W_NEIGHBORS, contrib, base, damping)
-    return start, out, time.perf_counter() - t
+    return start, out, task_seconds(t)
 
 
 def _pagerank_mp_shared(graph, damping, max_iterations, tolerance, num_processes, chunk_size,
@@ -388,6 +392,7 @@ def _pagerank_mp_shared(graph, damping, max_iterations, tolerance, num_processes
     first_dispatch = first_non_compute = steady_non_compute = 0.0
     last_task = None
     last_result = None
+    task_log: List[Dict[str, Any]] = []
     buf = None
     contrib = out = None
 
@@ -424,6 +429,7 @@ def _pagerank_mp_shared(graph, damping, max_iterations, tolerance, num_processes
                 t3 = time.perf_counter()
 
                 task_times = [r[1] for r in results]
+                task_log.extend(make_task_records(task_times))
                 critical = max(max(task_times), sum(task_times) / workers)
                 prep += t1 - t0
                 dispatch += t2 - t1
@@ -480,7 +486,7 @@ def _pagerank_mp_shared(graph, damping, max_iterations, tolerance, num_processes
         final_diff=final_diff, mode="multiprocessing", num_processes=num_processes,
         execution_time_seconds=elapsed,
         chunk_size=chunk_size if chunk_size is not None else ranges[0][1] - ranges[0][0],
-        num_chunks=len(ranges), overhead=overhead,
+        num_chunks=len(ranges), overhead=overhead, task_records=task_log,
     )
 
 
@@ -546,6 +552,7 @@ def pagerank_multiprocessing(
     first_dispatch = first_non_compute = steady_non_compute = 0.0
     last_tasks: List[Any] = []
     last_results: List[Any] = []
+    task_log: List[Dict[str, Any]] = []
 
     with managed_pool(workers, _init_worker, (csr.offsets, csr.neighbors), stats=measured) as pool:
         for iteration in range(1, max_iterations + 1):
@@ -566,6 +573,7 @@ def pagerank_multiprocessing(
             t3 = time.perf_counter()
 
             task_times = [r[2] for r in results]
+            task_log.extend(make_task_records(task_times))
             critical = max(max(task_times), sum(task_times) / workers)
             prep += t1 - t0
             dispatch += t2 - t1
@@ -629,5 +637,5 @@ def pagerank_multiprocessing(
         final_diff=final_diff, mode="multiprocessing", num_processes=num_processes,
         execution_time_seconds=elapsed,
         chunk_size=chunk_size if chunk_size is not None else ranges[0][1] - ranges[0][0],
-        num_chunks=len(ranges), overhead=overhead,
+        num_chunks=len(ranges), overhead=overhead, task_records=task_log,
     )

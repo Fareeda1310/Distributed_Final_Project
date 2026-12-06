@@ -38,13 +38,15 @@ from __future__ import annotations
 import time
 from array import array
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from ._parallel_utils import (
     make_ranges,
+    make_task_records,
     pool_scope,
     pickle_cost,
     require_graph,
+    task_seconds,
     validate_parallel_params,
 )
 from .data_loading import GraphData, NodeId
@@ -64,6 +66,8 @@ class DegreeCentralityResult:
     #   "measured"  - wall-clock timers read directly during the run
     #   "estimated" - derived from measured values with a stated assumption
     overhead: Dict[str, Dict[str, float]] = field(default_factory=dict)
+    # One entry per executed task: {"worker": "pid-N", "seconds": s} (parallel modes; empty for sequential)
+    task_records: List[Dict[str, Any]] = field(default_factory=list)
 
     def top(self, k: int = 10) -> List[Tuple[NodeId, float]]:
         """Top-k nodes by degree centrality as (node_id, centrality)."""
@@ -105,7 +109,7 @@ def _degree_task(task: Tuple[int, List[List[NodeId]]]) -> Tuple[int, "array[int]
     start_index, adjacency_lists = task
     t = time.perf_counter()
     degrees = array("q", map(len, adjacency_lists))
-    return start_index, degrees, time.perf_counter() - t
+    return start_index, degrees, task_seconds(t)
 
 
 def degree_centrality_multiprocessing(
@@ -197,5 +201,5 @@ def degree_centrality_multiprocessing(
         degree=degree, centrality=centrality, num_nodes=n, mode="multiprocessing",
         num_processes=num_processes, execution_time_seconds=elapsed,
         chunk_size=chunk_size if chunk_size is not None else ranges[0][1] - ranges[0][0],
-        num_chunks=len(ranges), overhead=overhead,
+        num_chunks=len(ranges), overhead=overhead, task_records=make_task_records(task_times),
     )

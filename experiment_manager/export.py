@@ -24,7 +24,9 @@ def export_history_csv(experiments, path):
     columns = ["id", "name", "created_at", "engine", "algorithm", "mode", "n_workers", "data_size",
                "chunk_size", "scheduling", "repetitions", "seed", "status", "execution_time",
                "peak_memory_mb", "avg_cpu_percent", "completed_tasks", "failed_tasks",
-               "communication_overhead", "load_imbalance", "error"]
+               "communication_overhead", "load_imbalance", "error",
+               # fault-tolerance indicators (appended last so tools reading columns by position keep working)
+               "retried_tasks", "lost_tasks", "worker_failures", "fault_injected", "fault_events"]
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=columns)
@@ -38,6 +40,10 @@ def export_history_csv(experiments, path):
             for key in ("execution_time", "peak_memory_mb", "avg_cpu_percent", "completed_tasks",
                         "failed_tasks", "communication_overhead", "load_imbalance"):
                 row[key] = _mean([r.get(key) for r in recs])
+            for key in ("retried_tasks", "lost_tasks", "worker_failures"):      # stored top-level or under "extra"
+                row[key] = _mean([r.get(key, (r.get("extra") or {}).get(key)) for r in recs])
+            row["fault_injected"] = any(bool(r.get("fault_injected")) for r in recs)
+            row["fault_events"] = len(e.get("fault_events") or [])
             writer.writerow(row)
     return path
 

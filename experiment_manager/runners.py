@@ -17,7 +17,19 @@ and call ``register_engine("name", my_function)``.
 import hashlib
 import json
 import logging
+import os
 import random
+import sys
+
+
+def _ensure_fault_tolerance_importable():
+    """The package lives in the folder ``fault tolerance/`` (a space in its name), which is not a valid import
+    path by itself. Put that folder on ``sys.path`` so ``import fault_tolerance`` works from every entry point
+    (GUI, tests, scripts). Idempotent; does nothing when the folder does not exist."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    folder = os.path.join(root, "fault tolerance")
+    if os.path.isdir(os.path.join(folder, "fault_tolerance")) and folder not in sys.path:
+        sys.path.insert(0, folder)
 
 logger = logging.getLogger("experiment_manager")
 
@@ -142,16 +154,23 @@ def _graph_summary(algorithm, result, top_k=5):
 # ------------------------------------------------------------------ Fault tolerance demo engine (Member 7)
 def run_fault_tolerance(cfg, progress_cb=None, stop_event=None):
     """data_size = number of tasks. params: kill_worker_after, fail_tasks, max_retries."""
+    _ensure_fault_tolerance_importable()
     from distributed_infrastructure import close_cluster, create_cluster
     from fault_tolerance import FaultTolerantRunner
     from fault_tolerance.sample_tasks import slow_square
     from performance import make_record
+    from performance.adapters import worker_stats, worker_task_counts
+    from performance.metrics import load_imbalance
 
     p = cfg.params
     if cfg.mode != "distributed":
         raise ValueError("the fault_tolerance engine only supports the distributed mode")
 
+    import time
+
+    t_start = time.perf_counter()
     cluster, client = create_cluster(n_workers=cfg.n_workers)
+    startup_time = time.perf_counter() - t_start      # cluster start-up, measured outside the engine's own timer
     try:
         runner = FaultTolerantRunner(client, max_retries=p.get("max_retries", 3),
                                      timeout=p.get("timeout", 60))
@@ -162,13 +181,23 @@ def run_fault_tolerance(cfg, progress_cb=None, stop_event=None):
     finally:
         close_cluster(cluster, client)
 
+    # per-worker view from the tasks' own records (worker address + task time reported by the worker itself)
+    ft_tasks = [{"worker": r.get("worker"), "seconds": r["task_time"]}
+                for r in report["task_records"] if isinstance(r.get("task_time"), (int, float))]
+    _, busy, util = worker_stats(ft_tasks, report["elapsed"])
+    worker_fields = {}
+    if busy:
+        worker_fields.update(worker_busy=busy, worker_utilization=util, worker_task_counts=worker_task_counts(ft_tasks))
+        if len(busy) >= 2:
+            worker_fields["load_imbalance"] = load_imbalance(list(busy.values()))
     record = make_record(
         "fault_tolerance", "distributed", cfg.n_workers, cfg.data_size, max(report["elapsed"], 1e-9),
-        experiment=cfg.name, scheduling=cfg.scheduling, n_tasks=report["n_tasks"],
+        experiment=cfg.name, scheduling=cfg.scheduling, n_tasks=report["n_tasks"], startup_time=startup_time,
         completed_tasks=report["completed_tasks"], failed_tasks=report["failed_tasks"],
         task_times=[r["task_time"] for r in report["task_records"]],
         lost_tasks=report["lost_tasks"], retried_tasks=report["retried_tasks"],
-        worker_failures=report["worker_failures"], status=report["status"])
+        worker_failures=report["worker_failures"], status=report["status"],
+        fault_injected=bool(p.get("kill_worker_after") is not None or p.get("fail_tasks")), **worker_fields)
     out = {"record": record, "status": report["status"], "fault_events": report["events"],
            "summary": _safe_summary(_fault_summary, report)}
     if report["status"] == "failed":
@@ -202,10 +231,13 @@ def run_kmeans(cfg, progress_cb=None, stop_event=None):
     the same configuration starts from identical data and centroids. K-Means has no scheduling
     option, so ``cfg.scheduling`` is ignored and not recorded.
     """
+    import time
+
     from kmeans_engine import kmeans_core
     from kmeans_engine.preprocessing import prepare_dataset
     from kmeans_engine.synthetic_data import generate_synthetic_investors
     from performance import make_record, profile_call
+    from performance.adapters import kmeans_measurements
 
     if stop_event is not None and stop_event.is_set():
         return {"record": None, "status": "cancelled", "fault_events": []}
@@ -216,9 +248,11 @@ def run_kmeans(cfg, progress_cb=None, stop_event=None):
     tolerance = p.get("tolerance", KMEANS_DEFAULTS["tolerance"])
 
     # Data and initial centroids are prepared BEFORE timing starts: only the fit is measured.
+    t_data = time.perf_counter()
     dataset = prepare_dataset(generate_synthetic_investors(cfg.data_size, seed=cfg.seed))
     centroids = kmeans_core.initialize_centroids(dataset.features, n_clusters, cfg.seed)
     data = dataset.features
+    data_load_time = time.perf_counter() - t_data          # reported separately (timing contract), not in execution_time
 
     if cfg.mode == "sequential":
         from kmeans_engine.sequential import run_sequential_kmeans
@@ -236,12 +270,14 @@ def run_kmeans(cfg, progress_cb=None, stop_event=None):
 
     run, perf = profile_call(call)
 
+    # per-task / per-worker / overhead / CPU / memory figures the engine measured (same helper as record_from_kmeans)
+    tasks_done, measured_fields = kmeans_measurements(run, perf)
     record = make_record(
         "kmeans", cfg.mode, run.n_workers, cfg.data_size, run.execution_time,
         experiment=cfg.name, chunk_size=run.chunk_size, n_tasks=run.n_chunks,
-        startup_time=run.startup_time,
-        avg_cpu_percent=perf.get("avg_cpu_percent"), peak_cpu_percent=perf.get("peak_cpu_percent"),
-        peak_memory_mb=perf.get("peak_memory_mb"), memory_increase_mb=perf.get("memory_increase_mb"),
+        startup_time=run.startup_time, data_load_time=data_load_time,
+        completed_tasks=tasks_done, failed_tasks=0, chunks=run.n_chunks,
+        **measured_fields,
         # engine-specific result metadata (stored under record["extra"])
         inertia=float(run.inertia), iterations=int(run.iterations), converged=bool(run.converged),
         n_clusters=int(run.n_clusters), empty_cluster_events=int(run.empty_cluster_events),

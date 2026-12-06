@@ -22,6 +22,7 @@ from __future__ import annotations
 import math
 import multiprocessing as mp
 import numbers
+import os
 import pickle
 import time
 from contextlib import contextmanager
@@ -224,6 +225,31 @@ def pickle_cost(obj: Any, repeats: int = 3) -> Tuple[int, float]:
         best = min(best, time.perf_counter() - t)
         size = len(data)
     return size, best
+
+
+class TaskTime(float):
+    """Seconds a worker spent on ONE task, tagged with the process that ran it (``.worker``, e.g. ``"pid-4242"``).
+
+    It is a ``float`` subclass on purpose: every task function keeps returning the same tuple shape with a plain
+    number in the last slot, so all existing code (``sum(task_times)``, ``max(...)``, unpacking, comparisons) is
+    unchanged, while the parent can still read WHICH worker produced the number. It survives pickling through a
+    ``multiprocessing`` Pool and through Dask. Nothing is estimated: the pid is ``os.getpid()`` inside the worker.
+    """
+
+    def __new__(cls, seconds: float, worker: Optional[str] = None) -> "TaskTime":
+        obj = super().__new__(cls, seconds)
+        obj.worker = worker
+        return obj
+
+
+def task_seconds(started: float) -> TaskTime:
+    """``time.perf_counter() - started`` as a :class:`TaskTime` tagged with this process (call inside the worker)."""
+    return TaskTime(time.perf_counter() - started, f"pid-{os.getpid()}")
+
+
+def make_task_records(task_times: Any) -> List[Dict[str, Any]]:
+    """``[{"worker": "pid-N" | None, "seconds": float}, ...]`` from the task times a run collected."""
+    return [{"worker": getattr(t, "worker", None), "seconds": float(t)} for t in task_times]
 
 
 def noop(x: Any) -> Any:

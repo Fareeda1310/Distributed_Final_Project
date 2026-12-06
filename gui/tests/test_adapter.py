@@ -9,9 +9,12 @@ from gui.tests.conftest import GRAPH_FORM, MC_FORM
 def test_engine_detection_matches_real_backend(adapter):
     engines = {e.key: e for e in adapter.list_engines()}
     assert engines["graph"].available and engines["monte_carlo"].available
-    assert not engines["kmeans"].available and "stub" in engines["kmeans"].reason       # honest: not wired
-    assert not engines["fault_tolerance"].available and "fault_tolerance" in engines["fault_tolerance"].reason
-    assert [e.key for e in adapter.list_engines(only_available=True)] == ["graph", "monte_carlo"]
+    # K-Means and the fault-tolerance demo are real, registered engines: they must be usable from the GUI
+    # (regression: K-Means was reported as a "not connected stub" and fault_tolerance as "not importable").
+    assert engines["kmeans"].available, engines["kmeans"].reason
+    assert engines["fault_tolerance"].available, engines["fault_tolerance"].reason
+    assert [e.key for e in adapter.list_engines(only_available=True)] == [
+        "kmeans", "graph", "monte_carlo", "fault_tolerance"]
 
 
 def test_algorithms_and_parameters(adapter):
@@ -46,9 +49,30 @@ def test_invalid_input_reports_the_right_field(adapter, patch, field):
 
 
 def test_missing_and_unavailable_engines_are_rejected(adapter):
-    for key in ("kmeans", "fault_tolerance", "does_not_exist", None):
+    for key in ("does_not_exist", None):
         result, cfg = adapter.validate_config({**MC_FORM, "engine": key})
         assert not result.ok and cfg is None and "engine" in result.errors
+
+
+def test_a_placeholder_runner_is_reported_unavailable(adapter, monkeypatch):
+    """A runner that marks itself ``not_connected`` is still reported as such (the honest-probe behaviour stays)."""
+    from experiment_manager import runners
+
+    def placeholder(cfg, progress_cb=None, stop_event=None):
+        raise runners.EngineNotAvailable("not connected")
+    placeholder.not_connected = True
+    monkeypatch.setitem(runners.ENGINES, "kmeans", placeholder)
+    info = {e.key: e for e in adapter.list_engines()}["kmeans"]
+    assert not info.available and "placeholder" in info.reason
+
+
+def test_kmeans_and_fault_tolerance_validate_from_the_form(adapter):
+    result, cfg = adapter.validate_config(dict(engine="kmeans", mode="multiprocessing", data_size="5000",
+                                               n_workers="2", repetitions="1", seed="42", params={}))
+    assert result.ok and cfg.engine == "kmeans" and cfg.n_workers == 2
+    result, cfg = adapter.validate_config(dict(engine="fault_tolerance", mode="distributed", data_size="10",
+                                               n_workers="2", repetitions="1", seed="42", params={}))
+    assert result.ok and cfg.engine == "fault_tolerance"
 
 
 def test_graph_requires_algorithm_and_warnings(adapter):

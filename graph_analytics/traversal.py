@@ -29,10 +29,12 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from ._parallel_utils import (
     make_ranges,
+    make_task_records,
     pickle_cost,
     pool_scope,
     require_graph,
     require_positive_int,
+    task_seconds,
     validate_parallel_params,
 )
 from .data_loading import GraphData
@@ -59,6 +61,8 @@ class BFSResult:
     chunk_size: Optional[int] = None
     num_chunks: int = 1
     overhead: Dict[str, Any] = field(default_factory=dict)
+    # One entry per executed task: {"worker": "pid-N", "seconds": s} (parallel modes; empty for sequential)
+    task_records: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -75,6 +79,8 @@ class ShortestPathResult:
     chunk_size: Optional[int] = None
     num_chunks: int = 1
     overhead: Dict[str, Any] = field(default_factory=dict)
+    # One entry per executed task: {"worker": "pid-N", "seconds": s} (parallel modes; empty for sequential)
+    task_records: List[Dict[str, Any]] = field(default_factory=list)
 
 
 # --------------------------------------------------------------------------- #
@@ -339,7 +345,7 @@ def _bfs_chunk_task(chunk_sources: List[Any]) -> Tuple[Dict[Any, Dict[Any, int]]
         dist = bfs_single_source(_WORKER_GRAPH, src)
         out_dist[src] = dist
         out_counts[src] = len(dist)
-    return out_dist, out_counts, time.perf_counter() - t
+    return out_dist, out_counts, task_seconds(t)
 
 
 def _sp_chunk_task(chunk_pairs: List[Tuple[Any, Any]]) -> Tuple[Dict[Tuple[Any, Any], List[Any]], Dict[Tuple[Any, Any], int], float]:
@@ -350,7 +356,7 @@ def _sp_chunk_task(chunk_pairs: List[Tuple[Any, Any]]) -> Tuple[Dict[Tuple[Any, 
         path = shortest_path_single_pair(_WORKER_GRAPH, src, dst)
         out_paths[(src, dst)] = path
         out_dists[(src, dst)] = len(path) - 1 if path else -1
-    return out_paths, out_dists, time.perf_counter() - t
+    return out_paths, out_dists, task_seconds(t)
 
 
 def _dask_bfs_chunk(graph: GraphData, chunk_sources: List[Any]) -> Tuple[Dict[Any, Dict[Any, int]], Dict[Any, int], float]:
@@ -361,7 +367,7 @@ def _dask_bfs_chunk(graph: GraphData, chunk_sources: List[Any]) -> Tuple[Dict[An
         dist = bfs_single_source(graph, src)
         out_dist[src] = dist
         out_counts[src] = len(dist)
-    return out_dist, out_counts, time.perf_counter() - t
+    return out_dist, out_counts, task_seconds(t)
 
 
 def _dask_sp_chunk(graph: GraphData, chunk_pairs: List[Tuple[Any, Any]]) -> Tuple[Dict[Tuple[Any, Any], List[Any]], Dict[Tuple[Any, Any], int], float]:
@@ -372,7 +378,7 @@ def _dask_sp_chunk(graph: GraphData, chunk_pairs: List[Tuple[Any, Any]]) -> Tupl
         path = shortest_path_single_pair(graph, src, dst)
         out_paths[(src, dst)] = path
         out_dists[(src, dst)] = len(path) - 1 if path else -1
-    return out_paths, out_dists, time.perf_counter() - t
+    return out_paths, out_dists, task_seconds(t)
 
 
 # --------------------------------------------------------------------------- #
@@ -456,6 +462,7 @@ def bfs_multiprocessing(
         chunk_size=chunk_size if chunk_size is not None else (ranges[0][1] - ranges[0][0]),
         num_chunks=len(ranges),
         overhead=overhead,
+        task_records=make_task_records(task_times),
     )
 
 
@@ -536,6 +543,7 @@ def shortest_path_multiprocessing(
         chunk_size=chunk_size if chunk_size is not None else (ranges[0][1] - ranges[0][0]),
         num_chunks=len(ranges),
         overhead=overhead,
+        task_records=make_task_records(task_times),
     )
 
 
@@ -632,6 +640,7 @@ def bfs_dask(
         chunk_size=ranges[0][1] - ranges[0][0],
         num_chunks=len(ranges),
         overhead=overhead,
+        task_records=make_task_records(task_times),
     )
 
 
@@ -724,4 +733,5 @@ def shortest_path_dask(
         chunk_size=ranges[0][1] - ranges[0][0],
         num_chunks=len(ranges),
         overhead=overhead,
+        task_records=make_task_records(task_times),
     )
