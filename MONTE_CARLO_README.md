@@ -71,7 +71,7 @@ SimulationConfig + MarketModel
 - التمييز: *task failure* (exception) ≠ *worker failure* (process ماتت) ≠ *retry* (إعادة نفس الـ task) ≠ *rescheduling* (Dask ينقلها لـ worker تاني).
 - `kill_worker_after` بيشتغل بس على cluster الـ engine نفسه بيعمله (`client=None`)؛ لو مررت `client` بيرفض إلا مع `allow_external_kill=True`، عشان ميقتلش worker في cluster حد تاني بيستخدمه.
 - الأحداث (`fault_events`) بنفس أسماء Member 7: `worker_killed, worker_lost, worker_joined, recovery_summary, kill_skipped`.
-- **ملاحظة تنسيق مع Member 7:** `FaultTolerantRunner` عنده نفس الفكرة (kill + detect + retry) لدوال عامة. لم أعتمد عليه عشان مجلده `fault tolerance/` فيه مسافة ومش importable كـ package (اختبار `test_fault_tolerance_engine_through_manager` بيفشل في الريبو الأصلي لنفس السبب)، ولما يتظبط ممكن نخلي الـ mode التالت يستخدمه بدل الـ injector بتاعي (واجهة واحدة: `run(func, tasks, scheduling, kill_worker_after, ...)`).
+- **ملاحظة تنسيق مع Member 7:** `FaultTolerantRunner` عنده نفس الفكرة (kill + detect + retry) لدوال عامة. المجلد اتنقل لـ `fault_tolerance/` في جذر المشروع (من غير مسافة) وبقى importable: `from fault_tolerance import FaultTolerantRunner`. الـ Monte Carlo لسه بيستخدم الـ injector بتاعه الداخلي (`kill_worker_after`) ومعتمدش على `FaultTolerantRunner`؛ لو اتقرر بعدين إن الـ mode التالت يستخدمه، الواجهة واحدة: `run(func, tasks, scheduling, kill_worker_after, ...)`.
 
 ## 8. التشغيل
 ```bash

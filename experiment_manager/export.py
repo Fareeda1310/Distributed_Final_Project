@@ -6,6 +6,14 @@ import tempfile
 from datetime import datetime
 
 
+def _short_id(exp_id):
+    """exp_20261206_101530_<32 hex>  ->  20261206_101530_<first 8 hex> (readable in a table)."""
+    parts = str(exp_id).split("_")
+    if len(parts) >= 3 and len(parts[-1]) > 8:
+        parts[-1] = parts[-1][:8]
+    return "_".join(parts[1:] if parts[0] == "exp" else parts)
+
+
 def _mean(values):
     values = [v for v in values if v is not None]
     return sum(values) / len(values) if values else None
@@ -43,7 +51,9 @@ def export_pdf_report(experiments, path, title):
     from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
     from distributed_infrastructure import get_system_info
-    from performance import analysis, charts
+    from performance import charts
+
+    from .comparison import build_comparison, comparable_records
 
     styles = getSampleStyleSheet()
     small = styles["BodyText"].clone("small", fontSize=7, leading=9)
@@ -70,16 +80,19 @@ def export_pdf_report(experiments, path, title):
     rows = [["ID", "Engine", "Mode", "Workers", "Size", "Chunk", "Reps", "Time (s)", "Status"]]
     for e in experiments:
         c = e["config"]
-        engine = c["engine"] + (f"/{c['algorithm']}" if c.get("algorithm") else "")
-        rows.append([e["id"][4:], engine, c["mode"], c["n_workers"], f"{c['data_size']:,}",
-                     fmt(c["chunk_size"]), c["repetitions"],
-                     fmt(_mean([r["execution_time"] for r in e["records"]])), e["status"]])
+        engine = str(c.get("engine")) + (f"/{c['algorithm']}" if c.get("algorithm") else "")
+        size = c.get("data_size")
+        rows.append([_short_id(e["id"]), engine, c.get("mode"), c.get("n_workers"),
+                     f"{size:,}" if isinstance(size, int) else str(size),
+                     fmt(c.get("chunk_size")), c.get("repetitions"),
+                     fmt(_mean([r.get("execution_time") for r in e["records"] if isinstance(r, dict)])),
+                     e["status"]])
     story.append(table(rows))
 
     # 2. comparison + charts
-    records = [r for e in experiments for r in e["records"]]
-    if records:
-        df = analysis.build_comparison(records)
+    records = comparable_records(experiments)          # completed, not fault-injected, valid
+    df = build_comparison(experiments) if records else None
+    if records and not df.empty:
         story += [Spacer(1, 0.5 * cm), Paragraph("2. Speedup and efficiency", styles["Heading2"])]
         rows = [["Engine", "Mode", "Workers", "Size", "Time (s)", "Speedup", "Efficiency", "Peak MB"]]
         for _, r in df.iterrows():
@@ -87,7 +100,9 @@ def export_pdf_report(experiments, path, title):
                          fmt(r["execution_time"]), fmt(r["speedup"], 2), fmt(r["efficiency"], 2),
                          fmt(r["peak_memory_mb"], 1)])
         story.append(table(rows))
-        story.append(Paragraph("Speedup and efficiency need a sequential run of the same engine and size.", small))
+        story.append(Paragraph("Only completed, non-fault-injected experiments are compared. Speedup and "
+                               "efficiency need a sequential run of the same engine, size, seed and "
+                               "parameters.", small))
 
         with tempfile.TemporaryDirectory() as tmp:
             paths = charts.generate_all_charts(df, records, tmp)

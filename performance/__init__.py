@@ -18,22 +18,20 @@ This module imports nothing heavy (no numpy / pandas / matplotlib), so
 explicitly where needed.
 """
 
-from .monitor import PerformanceMonitor, profile_call, memory_limit_from_client
+from .monitor import PerformanceMonitor, profile_call
 from .metrics import (
     speedup, efficiency, karp_flatt, amdahl_max_speedup,
     load_imbalance, coefficient_of_variation, worker_utilization,
-    communication_overhead, task_statistics, is_valid_time, safe_speedup, safe_efficiency,
+    communication_overhead, task_statistics,
 )
 from .scheduling import (
     run_static, run_dynamic, compare_scheduling, assign_tasks,
     estimated_makespan, skewed_costs, cpu_task,
 )
-from .adapters import (make_record, record_from_monte_carlo, record_from_graph_result,
-                       record_from_kmeans)
+from .adapters import make_record, record_from_monte_carlo, record_from_graph_result
 
 __all__ = [
-    "PerformanceMonitor", "profile_call", "memory_limit_from_client",
-    "is_valid_time", "safe_speedup", "safe_efficiency", "record_from_kmeans",
+    "PerformanceMonitor", "profile_call",
     "speedup", "efficiency", "karp_flatt", "amdahl_max_speedup",
     "load_imbalance", "coefficient_of_variation", "worker_utilization",
     "communication_overhead", "task_statistics",

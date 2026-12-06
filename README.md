@@ -89,6 +89,10 @@ Distributed_Final_Project/
 │   ├── market_model.py            correlated market model
 │   ├── simulation_core.py         per-chunk simulation
 │   └── monitoring.py              CPU / RAM resource monitor
+├── kmeans_engine/                 K-Means engine: sequential / multiprocessing / Dask (Member 1)
+├── performance/                   Monitoring, speedup/efficiency, run records, charts (Member 6)
+├── fault_tolerance/               FaultTolerantRunner: failure detection and recovery (Member 7)
+├── experiment_manager/            Runs any engine in any mode, history, CSV/PDF export (Member 7)
 ├── data/                          Shared datasets (financial analytics dataset)
 ├── test_cluster.py                Tests for the shared infrastructure
 ├── test_monte_carlo.py            Tests for the Monte Carlo engine
@@ -135,6 +139,8 @@ pip install -r requirements.txt
 python -m pytest -v                                   # all tests
 python -m pytest graph_analytics -v                   # graph analytics & traversal
 python -m pytest graph_analytics/tests/test_traversal.py -v  # graph traversal (BFS & shortest path)
+python -m pytest fault_tolerance -v                    # fault tolerance (run from the project root)
+python -m pytest experiment_manager -v                # experiment manager (incl. K-Means integration)
 python test_monte_carlo.py                            # Monte Carlo tests (~1 min)
 python test_monte_carlo.py --full                     # include the 10M-simulation comparison
 ```

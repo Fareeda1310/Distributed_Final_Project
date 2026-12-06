@@ -49,12 +49,15 @@ def write_report(manager, experiments, out_dir):
     """CSV (history + comparison), charts and PDF. Returns the paths."""
     from performance import analysis, charts
 
+    from .comparison import comparable_records
+
     os.makedirs(out_dir, exist_ok=True)
     ids = [e["id"] for e in experiments]
     paths = {"history_csv": manager.export_csv(os.path.join(out_dir, "experiments.csv"), ids)}
-    records = manager.records(ids)
+    # same population as manager.compare(): completed, not fault-injected, valid records
+    records = comparable_records(manager._experiments(ids))
     if records:
-        df = analysis.build_comparison(records)
+        df = manager.compare(ids)
         paths["comparison_csv"] = analysis.export_csv(df, os.path.join(out_dir, "comparison.csv"))
         paths["charts"] = charts.generate_all_charts(df, records, os.path.join(out_dir, "charts"))
         with open(os.path.join(out_dir, "summary.md"), "w", encoding="utf-8") as f:
