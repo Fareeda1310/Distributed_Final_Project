@@ -51,6 +51,20 @@ from . import simulation_core
 from .threads import limit_blas_threads, max_blas_threads, single_threaded
 
 
+def _event_schema(event):
+    """``{"category", "schema"}`` of the shared fault-event table (Phase 3 / P1); ``{}`` if that package is
+    not importable (Monte Carlo must keep working on its own)."""
+    try:
+        import sys
+        folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fault tolerance")
+        if os.path.isdir(os.path.join(folder, "fault_tolerance")) and folder not in sys.path:
+            sys.path.insert(0, folder)
+        from fault_tolerance.events import SCHEMA_VERSION, category_of
+        return {"category": category_of(event), "schema": SCHEMA_VERSION}
+    except Exception:       # noqa: BLE001
+        return {}
+
+
 class ExperimentError(ValueError):
     """Invalid experiment configuration."""
 
@@ -542,8 +556,9 @@ class _FaultInjector(threading.Thread):
         self._cancel.set()
 
     def _log(self, event, **info):
+        # category / schema come from the shared P1 event table (additive: old names and fields are unchanged)
         self.events.append({"event": event, "time": time.perf_counter() - self.t_reference,
-                            "wall_clock": time.time(), **info})
+                            "wall_clock": time.time(), **_event_schema(event), **info})
 
     def run(self):
         if self._cancel.wait(self.delay):

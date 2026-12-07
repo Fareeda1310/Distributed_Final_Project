@@ -914,19 +914,40 @@ def _problems(kit, model):
                          f"{r.reps_recorded}/{r.reps_configured}", _e(err)])
         out.append(kit.table(["Experiment", "Engine", "Status", "Reps", "Message"], rows, [3.6, 3.0, 1.6, 1.1, 8.1],
                              right=(3,)))
-    events = [r for r in model.experiments if r.fault_events]
+    events = [r for r in model.experiments if r.fault_events or r.fault_summary]
+    if events:
+        out.append(kit.P("Fault tolerance indicators", kit.h2))
+        rows = []
+        for r in events:
+            s = r.fault_summary
+
+            def val(key, s=s):
+                return NA if not s or s.get(key) is None else D.f_int(s[key])
+            rows.append([_e(r.short_id), val("retries"), val("recoveries"), val("failures"),
+                         val("workers_lost"), val("recovered_tasks")])
+        out.append(kit.table(["Experiment", "Retries", "Recoveries", "Failures", "Workers lost", "Recovered tasks"],
+                             rows, [4.0, 2.2, 2.6, 2.2, 3.0, 3.4], right=(1, 2, 3, 4, 5)))
+        out.append(kit.P("Totals over all repetitions, counted from the event categories (retry / recovery / "
+                         "failure). N/A = no fault data stored for that experiment.", kit.note))
     for r in events:
+        if not r.fault_events:
+            continue
         out.append(kit.P(f"Fault events \u2013 {_e(r.short_id)}", kit.h2))
         rows = []
         for ev in r.fault_events[:40]:
             is_d = isinstance(ev, dict)
             detail = RM.describe_fault_event(ev)
             detail = detail if len(detail) <= 300 else detail[:300] + " \u2026"     # truncate BEFORE escaping
-            rows.append([D.f_num(ev.get("time") if is_d else None, 2), _e(ev.get("event", "event") if is_d else "event"),
-                         _e(detail)])
-        out.append(kit.table(["Time (s)", "Event", "Details"], rows, [1.8, 3.2, 12.4], right=(0,)))
-        if len(r.fault_events) > 40:
-            out.append(kit.P(f"... and {len(r.fault_events) - 40} more events (see the stored experiment).", kit.note))
+            rep = ev.get("repetition") if is_d else None
+            rows.append([D.f_num(ev.get("time") if is_d else None, 2), _e(str(rep) if rep is not None else NA),
+                         _e((ev.get("category") or NA) if is_d else NA),
+                         _e(ev.get("event", "event") if is_d else "event"), _e(detail)])
+        out.append(kit.table(["Time (s)", "Rep", "Category", "Event", "Details"], rows,
+                             [1.6, 1.0, 2.2, 3.0, 9.6], right=(0, 1)))
+        hidden = max(0, len(r.fault_events) - 40) + r.events_truncated
+        if hidden:
+            out.append(kit.P(f"... and {hidden} more events (see the stored experiment); the indicators above "
+                             f"count all of them.", kit.note))
     if model.excluded:
         out.append(kit.P("Records excluded from speedup and efficiency", kit.h2))
         out.append(kit.table(["Experiment", "Repetition", "Reason"],

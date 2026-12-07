@@ -49,3 +49,13 @@ class TaskLog:
             self.non_compute_seconds += max(0.0, wall - critical)
         self.wall_seconds += wall
         return [pair[0] for pair in pairs]
+
+    def discount(self, seconds):
+        """Remove ``seconds`` of failure recovery from the measured window.
+
+        Recovery time is reported on its own (``recovery_time``); keeping it in the dispatch wall time would make a
+        recovered run look like a run with a huge communication overhead.
+        """
+        seconds = max(0.0, float(seconds))
+        self.wall_seconds = max(0.0, self.wall_seconds - seconds)
+        self.non_compute_seconds = max(0.0, self.non_compute_seconds - seconds)

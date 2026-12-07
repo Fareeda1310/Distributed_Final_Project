@@ -32,7 +32,7 @@ import uuid
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 
-from . import runners
+from . import fault_summary, runners
 
 logger = logging.getLogger("experiment_manager")
 
@@ -143,6 +143,9 @@ def _normalize(exp):
     exp["created_at"] = str(exp.get("created_at") or "")
     exp.setdefault("error", None)
     exp["fault_events"] = exp.get("fault_events") or []
+    exp.setdefault("events_truncated", 0)
+    if "fault_summary" not in exp:              # Phase 1 / 2 file: count from its events (None = no events)
+        exp["fault_summary"] = fault_summary.summarize_events(exp["fault_events"])
     exp.setdefault("wall_time", None)
     exp.setdefault("execution_config", None)
     exp.setdefault("result_summary", None)
@@ -185,11 +188,12 @@ class ExperimentManager:
         exp = {"schema_version": SCHEMA_VERSION, "id": exp_id, "name": cfg.name,
                "created_at": datetime.now().isoformat(timespec="microseconds"),
                "config": asdict(config), "status": "running", "error": None,
-               "records": [], "fault_events": [], "wall_time": None,
-               "execution_config": None, "result_summary": None}
+               "records": [], "fault_events": [], "events_truncated": 0, "fault_summary": None,
+               "wall_time": None, "execution_config": None, "result_summary": None}
 
         runner = runners.ENGINES[cfg.engine]
         statuses, runs, interrupted, t0 = [], [], False, time.perf_counter()
+        all_events = []                      # events of EVERY repetition, each tagged with its repetition
 
         for rep in range(1, cfg.repetitions + 1):
             if stop_event is not None and stop_event.is_set():
@@ -214,13 +218,14 @@ class ExperimentManager:
                          "summary": out["summary"]})
             if out["status"] in ("completed", "partial"):
                 exp["records"].append(out["record"])
-            if out["fault_events"]:
-                exp["fault_events"] = out["fault_events"]
+            all_events.extend(fault_summary.tag_events(out["fault_events"], rep))
             if out["status"] == "failed":       # reported (not raised): later repetitions still run
                 exp["error"] = exp["error"] or out["error"] or "the engine reported status 'failed'"
             if out["status"] == "cancelled":
                 break
 
+        exp["fault_summary"] = fault_summary.summarize_events(all_events)       # counts everything, also what is cut
+        exp["fault_events"], exp["events_truncated"] = fault_summary.cap_events(all_events)
         exp["wall_time"] = time.perf_counter() - t0
         exp["status"] = self._overall_status(statuses, cfg.repetitions)
         exp["execution_config"] = self._execution_config(cfg, exp["records"])
@@ -332,7 +337,8 @@ class ExperimentManager:
         exp = {"schema_version": SCHEMA_VERSION, "id": exp_id, "name": cfg["name"] or exp_id,
                "created_at": datetime.now().isoformat(timespec="microseconds"),
                "config": cfg, "status": "failed", "error": error, "records": [],
-               "fault_events": [], "wall_time": 0.0, "execution_config": None,
+               "fault_events": [], "events_truncated": 0, "fault_summary": None,
+               "wall_time": 0.0, "execution_config": None,
                "result_summary": {"engine": cfg["engine"], "algorithm": cfg["algorithm"],
                                   "seed": cfg["seed"], "dataset_checksum": None,
                                   "runs": [{"repetition": 1, "status": "failed", "error": error,

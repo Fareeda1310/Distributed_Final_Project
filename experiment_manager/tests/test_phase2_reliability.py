@@ -689,7 +689,10 @@ def test_export_history_csv_has_fault_tolerance_columns(manager, tmp_path):
     path = manager.export_csv(str(tmp_path / "f.csv"), ids=[clean["id"], faulty["id"]])
     with open(path, encoding="utf-8", newline="") as handle:
         rows = {r["id"]: r for r in csv.DictReader(handle)}
-    assert list(rows[clean["id"]])[-5:] == ["retried_tasks", "lost_tasks", "worker_failures", "fault_injected", "fault_events"]
+    cols = list(rows[clean["id"]])
+    # Phase 3 appended retries / recoveries / failures after the Phase-2 fault columns (order kept)
+    assert cols[-8:-3] == ["retried_tasks", "lost_tasks", "worker_failures", "fault_injected", "fault_events"]
+    assert cols[-3:] == ["retries", "recoveries", "failures"]
     assert rows[clean["id"]]["fault_injected"] == "False" and rows[clean["id"]]["fault_events"] == "0"
     assert rows[faulty["id"]]["fault_events"] == "2"
 

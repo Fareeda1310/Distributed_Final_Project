@@ -36,6 +36,9 @@ import time
 
 from distributed_infrastructure import iter_completed, submit_static, submit_task, submit_tasks
 
+from .events import count_by_category, make_event
+from .policy import RetryPolicy, classify_error, is_retryable
+
 
 class InjectedFailure(Exception):
     """Raised on purpose by ``fail_tasks`` (simulated task failure)."""
@@ -64,9 +67,12 @@ def _run_packed(packed):
 
 
 class FaultTolerantRunner:
-    def __init__(self, client, max_retries=3, check_interval=0.2, timeout=300):
+    def __init__(self, client, max_retries=3, check_interval=0.2, timeout=300,
+                 retry_policy=None):
         """
         max_retries     extra attempts for a task that failed
+        retry_policy    optional RetryPolicy (back-off). When given it replaces
+                        ``max_retries``. Default: immediate retry, as before.
         check_interval  seconds between two worker-list checks
         timeout         give up waiting after this many seconds (tasks still
                         unfinished are reported as lost, never an endless wait)
@@ -76,7 +82,12 @@ class FaultTolerantRunner:
         if not isinstance(max_retries, int) or max_retries < 0:
             raise ValueError("max_retries must be a non-negative integer")
         self.client = client
-        self.max_retries = max_retries
+        if retry_policy is None:
+            retry_policy = RetryPolicy(max_retries=max_retries)
+        elif not isinstance(retry_policy, RetryPolicy):
+            raise ValueError("retry_policy must be a RetryPolicy")
+        self.retry_policy = retry_policy
+        self.max_retries = retry_policy.max_retries
         self.check_interval = check_interval
         self.timeout = timeout
 
@@ -113,7 +124,7 @@ class FaultTolerantRunner:
         t0 = time.perf_counter()
 
         def log(event, **info):
-            events.append({"event": event, "time": time.perf_counter() - t0, **info})
+            events.append(make_event(event, time.perf_counter() - t0, **info))
 
         results = [None] * n
         attempts = [1] * n
@@ -121,6 +132,7 @@ class FaultTolerantRunner:
         task_records = []
         failed_attempts = 0
         cancelled = False
+        pending = []             # [(due_time, task_id)] retries waiting for their back-off
 
         known_workers = set(client.scheduler_info()["workers"])
         n_workers_start = len(known_workers)
@@ -133,6 +145,14 @@ class FaultTolerantRunner:
         futures = submit(client, _run_packed, packed) if n else []
         key_to_id = {f.key: i for i, f in enumerate(futures)}
         stream = iter_completed(futures) if n else None
+
+        def submit_retry(task_id):
+            new = submit_task(client, _run_packed,
+                              (func, tasks[task_id], task_id, attempts[task_id],
+                               fail_tasks.get(task_id, 0)))
+            key_to_id[new.key] = task_id
+            futures.append(new)
+            stream.add(new)
 
         def notify():
             if progress_cb is None:
@@ -147,7 +167,7 @@ class FaultTolerantRunner:
                 "worker_failures": len(lost_workers),
             })
 
-        while stream is not None and not stream.is_empty():
+        while stream is not None and (not stream.is_empty() or pending):
             elapsed = time.perf_counter() - t0
 
             if stop_event is not None and stop_event.is_set():
@@ -179,8 +199,15 @@ class FaultTolerantRunner:
                     log("worker_joined", worker=w, note="replacement worker")
                 known_workers = current
 
+            # 2b. submit retries whose back-off time has passed (never blocks the loop)
+            if pending:
+                due = [p for p in pending if p[0] <= elapsed]
+                pending[:] = [p for p in pending if p[0] > elapsed]
+                for _due, tid in due:
+                    submit_retry(tid)
+
             # 3. collect finished tasks, recover failed ones
-            batch = stream.next_batch(block=False)
+            batch = [] if stream.is_empty() else stream.next_batch(block=False)
             if not batch:
                 time.sleep(0.02)
                 continue
@@ -192,20 +219,31 @@ class FaultTolerantRunner:
                 except Exception as exc:        # noqa: BLE001
                     failed_attempts += 1
                     error = f"{type(exc).__name__}: {exc}"
-                    log("task_failed", task_id=task_id, attempt=attempts[task_id], error=error)
+                    error_class = classify_error(exc)
+                    retryable = is_retryable(error_class)
+                    log("task_failed", task_id=task_id, attempt=attempts[task_id], error=error,
+                        error_class=error_class, retryable=retryable)
 
-                    if scheduling == "dynamic" and attempts[task_id] <= self.max_retries:
+                    if scheduling == "dynamic" and self.retry_policy.should_retry(
+                            attempts[task_id] - 1, error_class):
+                        delay = self.retry_policy.delay(attempts[task_id])
                         attempts[task_id] += 1
-                        new = submit_task(client, _run_packed,
-                                          (func, tasks[task_id], task_id, attempts[task_id],
-                                           fail_tasks.get(task_id, 0)))
-                        key_to_id[new.key] = task_id
-                        futures.append(new)
-                        stream.add(new)
-                        log("task_rescheduled", task_id=task_id, attempt=attempts[task_id])
+                        log("task_rescheduled", task_id=task_id, attempt=attempts[task_id],
+                            error_class=error_class, delay=delay)
+                        if delay > 0:
+                            pending.append((time.perf_counter() - t0 + delay, task_id))
+                        else:
+                            submit_retry(task_id)
                     else:
                         failed.add(task_id)
-                        log("task_gave_up", task_id=task_id, attempts=attempts[task_id])
+                        if scheduling != "dynamic":
+                            reason = "static_scheduling"
+                        elif not retryable:
+                            reason = "permanent_error"
+                        else:
+                            reason = "max_retries"
+                        log("task_gave_up", task_id=task_id, attempts=attempts[task_id],
+                            error_class=error_class, reason=reason)
                     notify()
                     continue
 
@@ -262,5 +300,6 @@ class FaultTolerantRunner:
             "results": results,
             "task_records": sorted(task_records, key=lambda r: r["task_id"]),
             "events": events,
+            "event_counts": count_by_category(events),
             "elapsed": elapsed,
         }

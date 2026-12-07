@@ -33,3 +33,9 @@ def client():
         yield dask_client
     finally:
         close_cluster(cluster, dask_client)
+
+
+def pytest_configure(config):
+    # Phase 3 / P5: real worker-kill tests start clusters and are slow on one core.
+    # Skip them with:  python -m pytest -m "not slow"
+    config.addinivalue_line("markers", "slow: starts a real Dask cluster and kills a worker process")

@@ -256,6 +256,21 @@ def _imbalance_without_workers(data, rec, mode):
 
 
 # ====================================================================== one experiment
+def _fault_summary_of(exp):
+    """The stored ``fault_summary``; for older files it is counted from the events; None = nothing to report."""
+    stored = exp.get("fault_summary")
+    if isinstance(stored, dict):
+        return stored
+    events = exp.get("fault_events") or []
+    if not events:
+        return None
+    try:
+        from experiment_manager import fault_summary as _fs
+        return _fs.summarize_events(events)
+    except Exception:       # noqa: BLE001  (report must never fail because of this optional summary)
+        return None
+
+
 @dataclass
 class ExperimentRow:
     id: str
@@ -303,6 +318,8 @@ class ExperimentRow:
     tasks_per_rep: int = None               # median completed tasks of ONE repetition
     failed_per_rep: int = None              # highest failed-task count of one repetition
     legacy: bool = False                    # stored before per-task / per-worker measurement existed
+    fault_summary: dict = None              # Phase 3: totals over ALL repetitions (retries, recoveries, ...); None = N/A
+    events_truncated: int = 0               # fault events the manager cut off (cap per experiment)
 
     @property
     def is_sequential(self):
@@ -444,7 +461,8 @@ def summarize_experiment_for_report(exp, engines=None):
         cpu_cores=_median([r.get("cores_used") for r in recs]) if cpu_ok else None, cpu_note=cpu_note,
         tasks_per_rep=(int(_median([r.get("completed_tasks") for r in recs]))
                        if _median([r.get("completed_tasks") for r in recs]) is not None else None),
-        failed_per_rep=int(max(failed_each)) if failed_each else None)
+        failed_per_rep=int(max(failed_each)) if failed_each else None,
+        fault_summary=_fault_summary_of(exp), events_truncated=int(exp.get("events_truncated") or 0))
 
 
 # ====================================================================== comparison groups with baseline provenance

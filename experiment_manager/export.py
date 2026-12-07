@@ -5,6 +5,10 @@ import os
 import tempfile
 from datetime import datetime
 
+from . import fault_summary
+
+MAX_PDF_EVENTS = 40             # raw events listed per experiment; the indicators table has the totals
+
 
 def _short_id(exp_id):
     """exp_20261206_101530_<32 hex>  ->  20261206_101530_<first 8 hex> (readable in a table)."""
@@ -19,6 +23,13 @@ def _mean(values):
     return sum(values) / len(values) if values else None
 
 
+def _fault_summary_of(exp):
+    """The experiment's fault_summary (computed from its events when the key is missing); None = N/A."""
+    if "fault_summary" in exp:
+        return exp["fault_summary"]
+    return fault_summary.summarize_events(exp.get("fault_events"))
+
+
 def export_history_csv(experiments, path):
     """One row per experiment: configuration + averaged results."""
     columns = ["id", "name", "created_at", "engine", "algorithm", "mode", "n_workers", "data_size",
@@ -26,7 +37,9 @@ def export_history_csv(experiments, path):
                "peak_memory_mb", "avg_cpu_percent", "completed_tasks", "failed_tasks",
                "communication_overhead", "load_imbalance", "error",
                # fault-tolerance indicators (appended last so tools reading columns by position keep working)
-               "retried_tasks", "lost_tasks", "worker_failures", "fault_injected", "fault_events"]
+               "retried_tasks", "lost_tasks", "worker_failures", "fault_injected", "fault_events",
+               # Phase 3: totals over ALL repetitions from the experiment's fault_summary (blank = not available)
+               "retries", "recoveries", "failures"]
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=columns)
@@ -44,6 +57,9 @@ def export_history_csv(experiments, path):
                 row[key] = _mean([r.get(key, (r.get("extra") or {}).get(key)) for r in recs])
             row["fault_injected"] = any(bool(r.get("fault_injected")) for r in recs)
             row["fault_events"] = len(e.get("fault_events") or [])
+            summary = _fault_summary_of(e)
+            for key in ("retries", "recoveries", "failures"):
+                row[key] = summary[key] if summary else None
             writer.writerow(row)
     return path
 
@@ -133,15 +149,32 @@ def _fault_and_error_sections(experiments, styles, small, table, fmt):
     story = []
     with_faults = [e for e in experiments if e["fault_events"]]
     if with_faults:
-        story += [Spacer(1, 0.5 * cm), Paragraph("4. Fault tolerance events", styles["Heading2"])]
+        story += [Spacer(1, 0.5 * cm), Paragraph("4. Fault tolerance indicators", styles["Heading2"])]
+        rows = [["Experiment", "Retries", "Recoveries", "Failures", "Workers lost", "Recovered tasks"]]
+        for e in with_faults:
+            s = _fault_summary_of(e)
+
+            def val(key, s=s):
+                return "N/A" if not s or s.get(key) is None else str(s[key])
+            rows.append([Paragraph(str(e["name"]), small), val("retries"), val("recoveries"),
+                         val("failures"), val("workers_lost"), val("recovered_tasks")])
+        story.append(table(rows, [5.8 * cm, 2 * cm, 2.2 * cm, 2 * cm, 2.4 * cm, 2.6 * cm]))
+        story.append(Paragraph("Totals over all repetitions, counted from the event categories.", small))
+
+        story += [Spacer(1, 0.3 * cm), Paragraph("Fault tolerance events", styles["Heading3"])]
         for e in with_faults:
             story.append(Paragraph(f"{e['name']} ({e['status']})", styles["Heading4"]))
-            rows = [["Time (s)", "Event", "Details"]]
-            for ev in e["fault_events"]:
+            rows = [["Time (s)", "Rep", "Category", "Event", "Details"]]
+            for ev in e["fault_events"][:MAX_PDF_EVENTS]:
                 details = ", ".join(f"{k}={fmt(v) if isinstance(v, float) else v}"
-                                    for k, v in ev.items() if k not in ("event", "time", "wall_clock"))
-                rows.append([fmt(ev.get("time"), 2), ev["event"], Paragraph(details[:200], small)])
-            story.append(table(rows, [2 * cm, 4 * cm, 11 * cm]))
+                                    for k, v in ev.items()
+                                    if k not in ("event", "time", "wall_clock", "category", "schema", "repetition"))
+                rows.append([fmt(ev.get("time"), 2), ev.get("repetition", "N/A"),
+                             ev.get("category") or "N/A", ev["event"], Paragraph(details[:200], small)])
+            story.append(table(rows, [1.8 * cm, 1.1 * cm, 2.3 * cm, 3.6 * cm, 8.2 * cm]))
+            hidden = max(0, len(e["fault_events"]) - MAX_PDF_EVENTS) + (e.get("events_truncated") or 0)
+            if hidden > 0:
+                story.append(Paragraph(f"... {hidden} more event(s) not shown (see the indicators above).", small))
 
     errors = [e for e in experiments if e["error"]]
     if errors:

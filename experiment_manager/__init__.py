@@ -10,6 +10,7 @@ try:
 except ImportError:         # running without the Monte Carlo engine
     monte_carlo = None
 
+from . import fault_summary      # noqa: F401
 from .manager import ExperimentConfig, ExperimentManager
 from .runners import EngineNotAvailable, register_engine
 
