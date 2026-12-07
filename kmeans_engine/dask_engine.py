@@ -6,7 +6,7 @@ import time
 import numpy as np
 
 from . import kmeans_core
-from .driver import fit_kmeans, package_run
+from .driver import fit_kmeans, notify, package_run
 from .recovery import ChunkRecovery, FaultTracker, RetryPolicy, WorkerKiller
 from .task_timing import TaskLog
 
@@ -81,7 +81,8 @@ atexit.register(DASK_REGISTRY.close_all)
 
 
 def run_dask_kmeans(data, initial_centroids, n_workers, chunk_size, max_iterations, tolerance, registry=DASK_REGISTRY,
-                    retry_policy=None, kill_worker_after=None, recover=True):
+                    retry_policy=None, kill_worker_after=None, recover=True,
+                    on_timed_start=None, on_timed_end=None):
     """Dask K-Means. Survives the loss of a worker during the fit (Phase 3 / P3).
 
     retry_policy       P1 ``RetryPolicy`` bounding / delaying the recovery rounds of ONE step (default: 3 retries,
@@ -101,6 +102,7 @@ def run_dask_kmeans(data, initial_centroids, n_workers, chunk_size, max_iteratio
     # Data transfer (client.scatter) is timed separately from computation so the two can be
     # reported individually, in addition to their sum (kept as `execution_time` for backward
     # compatibility with anything that already reads it as "everything after cluster start-up").
+    notify(on_timed_start)                  # timed phase = scatter + fit (cluster start-up is already behind us)
     transfer_started = time.perf_counter()
     chunk_futures = client.scatter([np.ascontiguousarray(data[start:end]) for start, end in chunk_bounds], hash=False)
     transfer_time = time.perf_counter() - transfer_started
@@ -148,6 +150,7 @@ def run_dask_kmeans(data, initial_centroids, n_workers, chunk_size, max_iteratio
         client.cancel(chunk_futures)
     computation_time = time.perf_counter() - computation_started
     execution_time = transfer_time + computation_time
+    notify(on_timed_end)
 
     return package_run(
         "dask", outcome, data, initial_centroids, execution_time, startup_time,

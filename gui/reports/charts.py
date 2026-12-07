@@ -53,8 +53,23 @@ def _title(ax, text):
     ax.set_title(text, fontsize=9.5, fontweight="bold", color=INK, loc="left", pad=6)
 
 
+def _wrap_tick(label, limit=9):
+    """Break every line of a tick label that is longer than ``limit`` characters at its last space that fits
+    ('chunk 33,334' -> 'chunk\\n33,334'), so neighbouring labels of narrow bars cannot overprint each other."""
+    out = []
+    for line in str(label).split("\n"):
+        while len(line) > limit and " " in line.strip():
+            cut = line.rfind(" ", 0, limit + 1)
+            if cut <= 0:
+                cut = line.find(" ")
+            out.append(line[:cut])
+            line = line[cut + 1:]
+        out.append(line)
+    return "\n".join(out)
+
+
 def _rotation(labels, width):
-    longest = max((len(str(l).split("\n")[0]) for l in labels), default=0)
+    longest = max((len(l) for label in labels for l in str(label).split("\n")), default=0)
     return 0 if len(labels) * (longest + 2) * 0.075 < width else 30
 
 
@@ -196,8 +211,9 @@ def _panels(width, height, ncols, ratios=None):
 
 def _labels(ax, xs, labels, width_in):
     ax.set_xticks(xs)
+    labels = [_wrap_tick(l) for l in labels]
     rot = _rotation(labels, width_in)
-    ax.set_xticklabels(labels, rotation=rot, ha="right" if rot else "center")
+    ax.set_xticklabels(labels, rotation=rot, ha="right" if rot else "center", fontsize=8 if rot == 0 else 7.5)
 
 
 def _value_labels(ax, xs, values, fmt):
@@ -420,6 +436,19 @@ def task_profile_chart(values, title, width=FULL_W, height=2.5):
     return _png(fig)
 
 
+def _wrap_title(title, chars):
+    """Wrap a panel title at its ' \u00b7 ' separators (never inside a segment, never leaving a dangling dot)."""
+    lines, cur = [], ""
+    for seg in str(title).split(" \u00b7 "):
+        if cur and len(cur) + 3 + len(seg) > chars:
+            lines.append(cur)
+            cur = seg
+        else:
+            cur = f"{cur} \u00b7 {seg}" if cur else seg
+    lines.append(cur)
+    return "\n".join(lines)
+
+
 def _pct_text(v):
     """0.4 % keeps its decimal; 37 % does not."""
     return f"{v:.1f}%" if v < 10 else f"{v:.0f}%"
@@ -436,7 +465,10 @@ def utilization_grid(panels, width=FULL_W, ncols=2):
     """
     n = len(panels)
     nrows = (n + ncols - 1) // ncols
-    row_h = max(1.45, max(0.30 * len(p[1]) for p in panels) + 1.05)
+    chars = max(12, int(width / ncols * 9))        # about how many bold 8.5 pt characters fit one panel title
+    wrapped = [_wrap_title(p[0], chars) for p in panels]
+    title_lines = max((t.count("\n") + 1 for t in wrapped), default=1)
+    row_h = max(1.45, max(0.30 * len(p[1]) for p in panels) + 1.05 + 0.17 * (title_lines - 1))
     top = 100 * max((u for p in panels for u in p[2]), default=0.0)
     axis_max = 100 if top >= 50 else max(1.0, float(-(-top * 1.4 // 1)))
     fig = Figure(figsize=(width, row_h * nrows), dpi=DPI, facecolor="white", layout="constrained")
@@ -446,6 +478,7 @@ def utilization_grid(panels, width=FULL_W, ncols=2):
             ax.set_visible(False)
             continue
         title, labels, util, tasks = panels[k]
+        title = wrapped[k]
         _style(ax, "x")
         ys = list(range(len(labels)))[::-1]
         pct = [100 * u for u in util]

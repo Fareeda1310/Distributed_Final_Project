@@ -2,7 +2,7 @@ import multiprocessing
 import time
 
 from . import kmeans_core
-from .driver import fit_kmeans, package_run
+from .driver import fit_kmeans, notify, package_run
 from .task_timing import TaskLog
 
 READY_TIMEOUT_SECONDS = 120
@@ -22,7 +22,8 @@ def _wait_until_ready(_):
     return True
 
 
-def run_multiprocessing_kmeans(data, initial_centroids, n_workers, chunk_size, max_iterations, tolerance):
+def run_multiprocessing_kmeans(data, initial_centroids, n_workers, chunk_size, max_iterations, tolerance,
+                               on_timed_start=None, on_timed_end=None):
     data, initial_centroids = kmeans_core.validate_inputs(data, initial_centroids, max_iterations, tolerance)
     n_workers = kmeans_core.validate_n_workers(n_workers)
     chunk_size = kmeans_core.validate_chunk_size(chunk_size)
@@ -50,9 +51,11 @@ def run_multiprocessing_kmeans(data, initial_centroids, n_workers, chunk_size, m
     try:
         pool.map(_wait_until_ready, range(n_workers), chunksize=1)
         startup_time = time.perf_counter() - startup_started
+        notify(on_timed_start)                      # the resource monitor's window starts with the timed phase
         computation_started = time.perf_counter()
         outcome = fit_kmeans(initial_centroids, collect_statistics, max_iterations, tolerance)
         execution_time = time.perf_counter() - computation_started
+        notify(on_timed_end)
         pool.close()
     except BaseException:
         pool.terminate()

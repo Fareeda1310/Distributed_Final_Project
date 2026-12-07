@@ -1,0 +1,243 @@
+{
+  "schema_version": 2,
+  "id": "exp_20261207_040640_cded360cb8604f66b516f007b45d9122",
+  "name": "exp_20261207_040640_cded360cb8604f66b516f007b45d9122",
+  "created_at": "2026-12-07T04:06:40.412246",
+  "config": {
+    "engine": "graph",
+    "mode": "multiprocessing",
+    "data_size": 5000,
+    "n_workers": 4,
+    "chunk_size": null,
+    "scheduling": "dynamic",
+    "repetitions": 1,
+    "seed": 42,
+    "algorithm": "pagerank",
+    "params": {},
+    "name": ""
+  },
+  "status": "completed",
+  "error": null,
+  "records": [
+    {
+      "engine": "graph_pagerank",
+      "experiment": "exp_20261207_040640_cded360cb8604f66b516f007b45d9122",
+      "mode": "multiprocessing",
+      "scheduling": null,
+      "n_workers": 4,
+      "data_size": 5000,
+      "chunk_size": 1250,
+      "n_tasks": 68,
+      "status": "completed",
+      "fault_injected": false,
+      "execution_time": 0.6082261999836192,
+      "startup_time": 0.08304620001581497,
+      "total_time": 0.6082261999836192,
+      "data_load_time": null,
+      "avg_cpu_percent": 19.896509819071294,
+      "peak_cpu_percent": 26.566151813159273,
+      "cpu_seconds": 2.015625,
+      "cores_used": 3.1834415710514072,
+      "peak_memory_mb": 229.94140625,
+      "memory_increase_mb": 123.140625,
+      "memory_limit_mb": null,
+      "memory_peak_ratio": null,
+      "completed_tasks": 68,
+      "failed_tasks": 0,
+      "communication_overhead": 0.4492337999981828,
+      "overhead_fraction": 0.7385965945075724,
+      "load_imbalance": 1.3795562546297224,
+      "avg_task_time": 0.0001839338258244371,
+      "min_task_time": 8.739999611862004e-05,
+      "max_task_time": 0.001461699983337894,
+      "task_times": [
+        0.001461699983337894,
+        0.0006527999939862639,
+        0.0002753000007942319,
+        0.00018989999080076814,
+        0.00024640001356601715,
+        0.0005336999893188477,
+        0.00020229999790899456,
+        0.00016009999671950936,
+        0.00023110001347959042,
+        0.00016430002870038152,
+        0.0006702000100631267,
+        0.00019589997828006744,
+        0.0001795999996829778,
+        0.0002251000260002911,
+        0.0002237000153400004,
+        0.0002785000251606107,
+        0.00011670001549646258,
+        0.0001477000187151134,
+        0.00011169997742399573,
+        0.0001440000196453184,
+        0.00016700002015568316,
+        0.00014119999832473695,
+        0.00019839999731630087,
+        0.00012120002065785229,
+        0.00012250000145286322,
+        0.0001170000177808106,
+        0.00010750000365078449,
+        0.00019130000146105886,
+        9.650000720284879e-05,
+        9.869999485090375e-05,
+        0.00015899998834356666,
+        0.00010080001084133983,
+        0.0002161000156775117,
+        0.00010809997911565006,
+        0.0001033000007737428,
+        0.00010209999163635075,
+        0.00014200000441633165,
+        0.00010090001160278916,
+        0.00010779997683130205,
+        0.00010469998233020306,
+        0.00011709998943842947,
+        0.00014200000441633165,
+        0.0001139000232797116,
+        0.00011329998960718513,
+        0.00012670000432990491,
+        0.00017319998005405068,
+        0.0001351000100839883,
+        0.00014509999891743064,
+        0.00013280002167448401,
+        0.0002103000006172806,
+        0.0001731000083964318,
+        0.00013159998343326151,
+        9.580000187270343e-05,
+        9.06999921426177e-05,
+        0.00012959999730810523,
+        9.00000159163028e-05,
+        8.960001287050545e-05,
+        0.00010999999358318746,
+        8.739999611862004e-05,
+        0.00013040000339969993,
+        0.0001357999863103032,
+        0.0001412999990861863,
+        0.00012989999959245324,
+        0.00014349998673424125,
+        9.190000128000975e-05,
+        0.00011250001261942089,
+        9.23000043258071e-05,
+        0.00010580001980997622
+      ],
+      "worker_busy": {
+        "pid-39076": 0.004313700017519295,
+        "pid-43984": 0.003073200088692829,
+        "pid-19556": 0.0024616999726276845,
+        "pid-31056": 0.002658900077221915
+      },
+      "worker_utilization": {
+        "pid-39076": 0.009495813026802805,
+        "pid-43984": 0.006765081790032093,
+        "pid-19556": 0.0054189773450220025,
+        "pid-31056": 0.005853076914877962
+      },
+      "task_records": null,
+      "extra": {
+        "measurement_schema": 2,
+        "worker_task_counts": {
+          "pid-39076": 20,
+          "pid-43984": 17,
+          "pid-19556": 16,
+          "pid-31056": 15
+        },
+        "iterations": 17,
+        "chunks": 4,
+        "startup_included_in_execution": true,
+        "measured_seconds": {
+          "pool_create_seconds": 0.08304620001581497,
+          "csr_build_seconds": 0.0038059999933466315,
+          "shared_memory_copy_seconds": 0.0005256999866105616,
+          "pool_shutdown_seconds": 0.050939899985678494,
+          "parent_prep_seconds": 0.0004942000086884946,
+          "dispatch_wall_seconds": 0.4542739000171423,
+          "first_dispatch_wall_seconds": 0.40501350001432,
+          "merge_seconds": 0.0014482000260613859
+        },
+        "estimated_seconds": {
+          "first_dispatch_non_compute_seconds": 0.4035518000309821,
+          "steady_state_non_compute_seconds": 0.04568199996720068
+        },
+        "monitor_window_seconds": 0.6331590999907348,
+        "cpu_timer_resolution": 0.015625
+      }
+    }
+  ],
+  "fault_events": [],
+  "events_truncated": 0,
+  "fault_summary": null,
+  "wall_time": 0.6646375999844167,
+  "execution_config": {
+    "requested": {
+      "engine": "graph",
+      "mode": "multiprocessing",
+      "data_size": 5000,
+      "n_workers": 4,
+      "chunk_size": null,
+      "scheduling": "dynamic",
+      "repetitions": 1,
+      "seed": 42,
+      "algorithm": "pagerank",
+      "params": {},
+      "name": "exp_20261207_040640_cded360cb8604f66b516f007b45d9122"
+    },
+    "effective": {
+      "mode": "multiprocessing",
+      "n_workers": 4,
+      "chunk_size": 1250,
+      "scheduling": null,
+      "n_tasks": 68
+    },
+    "seed": 42,
+    "repetitions": 1,
+    "environment": {
+      "python": "3.13.0",
+      "platform": "Windows-11-10.0.26300-SP0",
+      "cpu_count": 16
+    }
+  },
+  "result_summary": {
+    "engine": "graph",
+    "algorithm": "pagerank",
+    "seed": 42,
+    "dataset_checksum": null,
+    "runs": [
+      {
+        "repetition": 1,
+        "status": "completed",
+        "error": null,
+        "summary": {
+          "algorithm": "pagerank",
+          "num_nodes": 5000,
+          "iterations_run": 17,
+          "converged": true,
+          "final_diff": 6.196825224937246e-07,
+          "damping": 0.85,
+          "scores_sum": 0.9999999999999999,
+          "top_nodes": [
+            [
+              2836,
+              0.0004031298552392113
+            ],
+            [
+              2014,
+              0.0003889798731216693
+            ],
+            [
+              3606,
+              0.00038335809665840555
+            ],
+            [
+              2503,
+              0.0003714326434624105
+            ],
+            [
+              2083,
+              0.0003709405237079938
+            ]
+          ]
+        }
+      }
+    ]
+  }
+}

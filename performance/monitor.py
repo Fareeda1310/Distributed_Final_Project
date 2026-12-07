@@ -112,6 +112,8 @@ class PerformanceMonitor:
         self._process = psutil.Process()
         self._ncpu = psutil.cpu_count() or 1
         self._workers_error_logged = False
+        self._frozen = None                      # summary frozen by phase_end()
+        self._phase_started = False
         self._reset_aggregates()
 
     # ---- task counters (called by the engine / GUI callback) ----------------
@@ -247,7 +249,8 @@ class PerformanceMonitor:
 
     def _loop(self):
         while not self._stop.wait(self.interval):
-            self.samples.append(self._build_sample())
+            if self._frozen is None:             # after phase_end() the window is closed: no more samples
+                self.samples.append(self._build_sample())
 
     def start(self):
         psutil.cpu_percent(interval=None)        # first call only primes the counter
@@ -255,6 +258,7 @@ class PerformanceMonitor:
         self._reset_aggregates()
         self._stop.clear()
         self._t_end = None
+        self._frozen, self._phase_started = None, False
         ct = self._process.cpu_times()
         self._driver_cpu0 = ct.user + ct.system
         self._children_cpu0 = getattr(ct, "children_user", 0.0) + getattr(ct, "children_system", 0.0)
@@ -277,9 +281,52 @@ class PerformanceMonitor:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
-        self.samples.append(self._build_sample())            # final sample
-        self._t_end = self.samples[-1]["elapsed"]
+        if self._frozen is None:                             # a closed timed phase keeps its own end
+            self.samples.append(self._build_sample())        # final sample
+            self._t_end = self.samples[-1]["elapsed"]
         return self
+
+    # ---- timed phase (window = what the engine times as execution time) -------
+    def phase_start(self):
+        """Re-base every counter at the start of the engine's TIMED phase.
+
+        ``profile_call`` starts the monitor before the engine is called, so pool / cluster start-up, input
+        validation and result packaging would otherwise be inside the monitored window (the window was 100x the
+        execution time for multiprocessing). The engine calls this right before its timer starts and ``phase_end``
+        right after it stops; CPU time, memory peaks and the window length then describe exactly the timed phase.
+        CPU already used by processes that exist now (the started workers) is not counted. No-op when the monitor
+        is not running."""
+        if self._t0 is None:
+            return
+        with self._scan_lock:
+            ct = self._process.cpu_times()
+            self._driver_cpu0 = ct.user + ct.system
+            self._children_cpu0 = getattr(ct, "children_user", 0.0) + getattr(ct, "children_system", 0.0)
+            self._reset_aggregates()
+            for proc in self._children():
+                try:
+                    cts = proc.cpu_times()
+                    self._pre_cpu[proc.pid] = cts.user + cts.system
+                except psutil.Error:
+                    pass
+            self._os_peak0 = self._driver_os_peak_mb()
+            self._rusage_children0 = _ru_maxrss_mb(resource.RUSAGE_CHILDREN) if resource else None
+            self.samples.clear()
+            self._frozen, self._t_end = None, None
+            self._t0 = time.perf_counter()
+            self._phase_started = True
+            self.samples.append(self._build_sample())
+            self._baseline_mb = self.samples[-1]["ram_mb"]
+
+    def phase_end(self):
+        """Close the window opened by ``phase_start``: the summary is frozen here, so start-up / shutdown work after
+        the timed phase cannot change it. No-op without a preceding ``phase_start``."""
+        if self._t0 is None or not self._phase_started or self._frozen is not None:
+            return
+        with self._scan_lock:
+            self.samples.append(self._build_sample())
+            self._t_end = self.samples[-1]["elapsed"]
+            self._frozen = self._compute_summary()
 
     def __enter__(self):
         return self.start()
@@ -310,7 +357,11 @@ class PerformanceMonitor:
         return max(0.0, driver + children)
 
     def summary(self):
-        """Averages and peaks over the whole run."""
+        """Averages and peaks over the monitored window: the whole run, or only the timed phase when the engine
+        reported it (``phase_start`` / ``phase_end``); ``monitor_scope`` says which."""
+        return dict(self._frozen) if self._frozen is not None else self._compute_summary()
+
+    def _compute_summary(self):
         if not self.samples:
             return {"elapsed": 0.0, "avg_cpu_percent": 0.0, "peak_cpu_percent": 0.0,
                     "cpu_seconds": 0.0, "cores_used": 0.0, "system_cpu_avg_percent": 0.0,
@@ -324,6 +375,7 @@ class PerformanceMonitor:
         cores = min(cpu_s / elapsed, self._ncpu) if elapsed > 0 else 0.0   # tiny runs: monitor overhead can exceed 100 %
         peak = self._peak_memory_mb()
         return {
+            "monitor_scope": "timed phase" if self._phase_started else "whole call",
             "elapsed": elapsed,
             "cpu_seconds": cpu_s,
             "cores_used": cores,
@@ -355,16 +407,20 @@ def memory_limit_from_client(client):
         return None
 
 
-def profile_call(func, *args, interval=0.05, workers_fn=None, total_tasks=0, **kwargs):
+def profile_call(func, *args, interval=0.05, workers_fn=None, total_tasks=0, timed_phase=False, **kwargs):
     """Run ``func(*args, **kwargs)`` under a monitor.
 
     Returns ``(result, perf)`` where perf has ``execution_time`` (the call
     itself, measured outside the monitor start/stop) plus the monitor summary.
     ``workers_fn`` / ``total_tasks`` are passed to the monitor.
+    ``timed_phase=True`` also passes ``on_timed_start`` / ``on_timed_end`` callbacks to ``func`` (an engine that
+    accepts them calls them around its timed phase, so CPU / memory describe that phase only).
 
         result, perf = profile_call(pagerank_multiprocessing, graph, num_processes=4)
     """
     monitor = PerformanceMonitor(interval=interval, total_tasks=total_tasks, workers_fn=workers_fn)
+    if timed_phase:        # the engine narrows the monitored window to its timed phase through these two hooks
+        kwargs["on_timed_start"], kwargs["on_timed_end"] = monitor.phase_start, monitor.phase_end
     with monitor:
         t0 = time.perf_counter()
         result = func(*args, **kwargs)

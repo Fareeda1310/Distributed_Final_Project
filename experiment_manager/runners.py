@@ -264,23 +264,25 @@ def run_kmeans(cfg, progress_cb=None, stop_event=None):
 
     if cfg.mode == "sequential":
         from kmeans_engine.sequential import run_sequential_kmeans
-        call = lambda: run_sequential_kmeans(data, centroids, max_iterations, tolerance)      # noqa: E731
+        call = lambda **hooks: run_sequential_kmeans(data, centroids, max_iterations, tolerance,   # noqa: E731
+                                                     chunk_size=cfg.chunk_size, **hooks)
     elif cfg.mode == "multiprocessing":
         from kmeans_engine.multiprocessing_engine import run_multiprocessing_kmeans
-        call = lambda: run_multiprocessing_kmeans(data, centroids, cfg.n_workers,             # noqa: E731
-                                                  cfg.chunk_size, max_iterations, tolerance)
+        call = lambda **hooks: run_multiprocessing_kmeans(data, centroids, cfg.n_workers,    # noqa: E731
+                                                          cfg.chunk_size, max_iterations, tolerance, **hooks)
     elif cfg.mode == "distributed":
         from kmeans_engine.dask_engine import run_dask_kmeans
         _ensure_fault_tolerance_importable()
         from fault_tolerance import RetryPolicy
         policy = RetryPolicy(max_retries=p.get("max_retries", 3), base_delay=p.get("retry_base_delay", 0.0))
-        call = lambda: run_dask_kmeans(data, centroids, cfg.n_workers,                        # noqa: E731
-                                       cfg.chunk_size, max_iterations, tolerance,
-                                       retry_policy=policy, kill_worker_after=kill_after)
+        call = lambda **hooks: run_dask_kmeans(data, centroids, cfg.n_workers,               # noqa: E731
+                                               cfg.chunk_size, max_iterations, tolerance,
+                                               retry_policy=policy, kill_worker_after=kill_after, **hooks)
     else:
         raise ValueError(f"unknown mode {cfg.mode!r}")
 
-    run, perf = profile_call(call)
+    # timed_phase: CPU / memory are measured over the engine's timed phase only (not pool / cluster start-up)
+    run, perf = profile_call(call, timed_phase=True)
 
     # per-task / per-worker / overhead / CPU / memory figures the engine measured (same helper as record_from_kmeans)
     tasks_done, measured_fields = kmeans_measurements(run, perf)

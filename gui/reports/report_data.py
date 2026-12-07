@@ -102,10 +102,42 @@ def worker_label(key):
     return text
 
 
-def short_id(exp_id):
-    """'exp_20261205_223537_7279' -> '20261205_223537_7279' (the 'exp_' prefix carries no information)."""
+SHORT_HEX = 6          # hex digits kept from a long random id suffix
+
+
+def short_id(exp_id, hex_digits=SHORT_HEX):
+    """'exp_20261205_223537_7279' -> '20261205_223537_7279' (the 'exp_' prefix carries no information).
+
+    A long random suffix (more than 8 characters, e.g. a 32-hex uuid) is cut to its first ``hex_digits`` characters:
+    '20261207_033651_cf7461b0a90e44e78205cbdfd5f969b6' -> '20261207_033651_cf7461'. Short ids are not changed."""
     text = str(exp_id or "")
-    return text[4:] if text.startswith("exp_") else text
+    text = text[4:] if text.startswith("exp_") else text
+    head, sep, tail = text.rpartition("_")
+    if sep and len(tail) > 8:
+        return f"{head}_{tail[:max(1, hex_digits)]}"
+    return text
+
+
+def unique_short_ids(ids):
+    """{full id: short id} with every short id unique inside ``ids``. Two different ids that collide get their random
+    suffix extended (one character at a time, up to the full suffix); identical ids map to one short id."""
+    ids = list(dict.fromkeys(i for i in ids if i))
+    out = {i: short_id(i) for i in ids}
+    n = SHORT_HEX
+    while n < 64:
+        seen = {}
+        for i, sid in out.items():
+            seen.setdefault(sid, []).append(i)
+        clashes = [group for group in seen.values() if len(group) > 1]
+        if not clashes:
+            break
+        n += 1
+        for group in clashes:
+            for i in group:
+                out[i] = short_id(i, n)
+        if all(short_id(i, n) == short_id(i, n - 1) for g in clashes for i in g):
+            break                                    # nothing left to extend (suffix already complete)
+    return out
 
 
 def representative_record(records):
@@ -589,8 +621,9 @@ def build_groups(rows, engines):
     return groups
 
 
-def excluded_records(experiments):
-    """[(short exp id, repetition, reason)] for every record ``analysis.is_clean`` rejects."""
+def excluded_records(experiments, short_ids=None):
+    """[(short exp id, repetition, reason)] for every record ``analysis.is_clean`` rejects.
+    ``short_ids`` = optional {full id: unique short id} of the report (see ``unique_short_ids``)."""
     out = []
     for exp in experiments:
         if not isinstance(exp, dict):
@@ -606,7 +639,7 @@ def excluded_records(experiments):
                 reason = "fault injection was enabled"
             else:
                 reason = "invalid execution time"
-            out.append((short_id(exp.get("id")), i, reason))
+            out.append(((short_ids or {}).get(exp.get("id")) or short_id(exp.get("id")), i, reason))
     return out
 
 
@@ -635,8 +668,13 @@ def build_report(experiments, engines=None, generated_at=None):
     engines = engines or {}
     rows = [summarize_experiment_for_report(e, engines) for e in experiments if isinstance(e, dict)]
     rows.sort(key=lambda r: (r.created_at, r.id))
+    sids = unique_short_ids(r.id for r in rows)
+    for r in rows:
+        r.short_id = sids.get(r.id, r.short_id)
 
     comparison, df = comparison_rows([e for e in experiments if isinstance(e, dict)])
+    for c in comparison:
+        c["short_id"] = sids.get(c.get("experiment_id"), c.get("short_id"))
     groups = build_groups(comparison, engines) if comparison else []
     if df is not None:                          # the DataFrame carries the same speedup values as the report rows
         for r in comparison:
@@ -663,7 +701,7 @@ def build_report(experiments, engines=None, generated_at=None):
 
     return ReportModel(
         generated_at=generated_at or datetime.now(), experiments=rows, groups=groups,
-        excluded=excluded_records(experiments), notes=notes, status_counts=counts,
+        excluded=excluded_records(experiments, sids), notes=notes, status_counts=counts,
         engines_used=sorted({r.engine_label for r in rows}),
         modes_used=sorted({r.mode for r in rows if r.mode}, key=lambda m: MODE_ORDER.get(m, 9)),
         date_range=(dates[0], dates[-1]) if dates else (None, None), comparison_df=df)
@@ -678,6 +716,31 @@ class Kpi:
     sub: str = ""
     available: bool = True
     tone: str = "ok"            # "ok" | "warn" (a real value that needs a caveat, e.g. a slowdown) | "na"
+
+
+def _e2e_kpi_suffix(model, report_row):
+    e = end_to_end(model, report_row)
+    if not e:
+        return ""
+    return f"; compute phase only. End-to-end incl. start-up: {e['speedup']:.2f}\u00d7"
+
+
+def end_to_end(model, report_row):
+    """End-to-end figures for a compared row whose pool / cluster start-up is recorded as a SEPARATE phase.
+
+    Returns ``{"startup", "time", "speedup"}`` or ``None`` (start-up not recorded, already inside the execution time,
+    or no valid baseline). Only stored values are combined: time = median start-up + median execution time,
+    speedup = the baseline time already used for this row / that time. The compute-phase speedup is untouched."""
+    d = report_row.data
+    if report_row.role != "compared" or not report_row.baseline_time:
+        return None
+    exp = next((r for r in model.experiments if r.id == d.get("experiment_id")), None)
+    if exp is None or exp.startup_median is None or exp.timing_includes_startup or not d.get("execution_time"):
+        return None
+    total = exp.startup_median + d["execution_time"]
+    if not (total > 0 and math.isfinite(total)):
+        return None
+    return {"startup": exp.startup_median, "time": total, "speedup": report_row.baseline_time / total}
 
 
 def headline_kpis(model):
@@ -695,14 +758,14 @@ def headline_kpis(model):
         d = best.data
         kpis.append(Kpi("Best speedup", f"{d['speedup']:.2f}\u00d7",
                         f"{RM.config_label(d['mode'], d['n_workers'], None, None, False, False)}, "
-                        f"efficiency {f_pct(d['efficiency'], ratio=True)}"))
+                        f"efficiency {f_pct(d['efficiency'], ratio=True)}" + _e2e_kpi_suffix(model, best)))
     elif compared:
         g, near = max(compared, key=lambda x: x[1].data["speedup"])
         d = near.data
         cfg = RM.config_label(d["mode"], d["n_workers"], None, None, False, False)
         # The tile shows the same measured number as the comparison table; the caveat says it is a slowdown.
         kpis.append(Kpi("Best speedup", f"{d['speedup']:.2f}\u00d7",
-                        f"below 1\u00d7: no parallel run beat sequential; {cfg} was {1 / d['speedup']:.0f}\u00d7 slower",
+                        f"below 1\u00d7: no parallel run beat sequential; {cfg} was {f_slower(d['speedup'])}\u00d7 slower",
                         tone="warn"))
     else:
         why = ("no sequential baseline in this report" if any(r.role == "no_baseline" for g in model.groups
@@ -782,28 +845,30 @@ def worker_scaling(model, min_points=3):
     """
     charts, notes = [], []
     for g in model.groups:
-        counts = sorted({int(r.data["n_workers"]) for r in g.rows if r.role in ("baseline", "compared")})
         compared = [r for r in g.rows if r.role == "compared"]
         if not compared:
             continue
-        if len(counts) < min_points:
-            notes.append(f"{g.label}: {len(counts)} distinct worker count(s) ({', '.join(map(str, counts))}); at "
-                         f"least {min_points} are needed before a scalability curve is drawn.")
-            continue
-        base = [r for r in g.rows if r.role == "baseline"]
-        series = {}
+        has_base = any(r.role == "baseline" for r in g.rows)
+        series, per_mode = {}, {}
         for mode in ("multiprocessing", "distributed"):
             best = {}
             for r in compared:
                 if r.data["mode"] == mode:
                     w = int(r.data["n_workers"])
                     best[w] = max(best.get(w, 0.0), r.data["speedup"])
-            if best and base:
-                series[mode] = [(1, 1.0)] + sorted(best.items())
-        if series and len({w for pts in series.values() for w, _ in pts}) >= min_points:
-            charts.append({"label": g.label, "series": series, "max_workers": max(counts)})
+            # distinct worker counts of THIS mode; the sequential baseline (1 worker, speedup 1 by definition)
+            # counts as one point because it is drawn as the curve's start
+            counts = sorted(set(best) | ({1} if has_base and best else set()))
+            per_mode[mode] = counts
+            if best and has_base and len(counts) >= min_points:
+                series[mode] = [(1, 1.0)] + sorted((w, v) for w, v in best.items() if w != 1)
+        if series:
+            charts.append({"label": g.label, "series": series,
+                           "max_workers": max(w for pts in series.values() for w, _ in pts)})
         else:
-            notes.append(f"{g.label}: no single execution mode has {min_points} distinct worker counts; "
+            seen = "; ".join(f"{m}: {', '.join(map(str, c))}" for m, c in per_mode.items() if c) or "none"
+            notes.append(f"{g.label}: no single execution mode has {min_points} distinct worker counts "
+                         f"(worker counts per mode, incl. the 1-worker baseline: {seen}); "
                          "no scalability curve is drawn.")
     return charts, notes
 
@@ -836,6 +901,31 @@ def f_seconds(value, na=NA):
     if value < 100:
         return f"{value:.3f} s"
     return f"{value:.1f} s"
+
+
+def f_slower(speedup, na=NA):
+    """'x slower' factor for a speedup below 1: one decimal under 10 (0.395 -> '2.5'), integer from 10 up.
+    Returned without the multiplication sign; callers append it."""
+    if not is_number(speedup) or speedup <= 0:
+        return na
+    factor = 1.0 / speedup
+    return f"{factor:.1f}" if round(factor, 1) < 10 else f"{factor:.0f}"
+
+
+def f_seconds_range(low, high, na=NA):
+    """'min \u2013 max' with ONE unit for both ends, so '5.41 ms \u2013 0.020 s' cannot occur.
+    Milliseconds when the larger end is below 1 s, seconds otherwise. Falls back to the single-value
+    formatter when either end is missing."""
+    if not (is_number(low) and is_number(high)):
+        return f"{f_seconds(low, na)} \u2013 {f_seconds(high, na)}"
+    lo, hi = sorted((low, high))
+    if hi < 1.0:
+        def ms(v):
+            v *= 1000
+            return f"{v:.2f}" if v < 10 else (f"{v:.1f}" if v < 100 else f"{v:.0f}")
+        return f"{ms(lo)} \u2013 {ms(hi)} ms"
+    digits = 1 if hi >= 100 else 3
+    return f"{lo:.{digits}f} \u2013 {hi:.{digits}f} s"
 
 
 def f_mb(value, na=NA):

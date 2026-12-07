@@ -583,10 +583,15 @@ def _summary(kit, model):
                             f"{D.f_seconds(d['execution_time'])} against a sequential baseline of "
                             f"{D.f_seconds(best.baseline_time)}: speedup {s:.2f}\u00d7, efficiency "
                             f"{D.f_pct(d['efficiency'], ratio=True)}.")
+                e = D.end_to_end(model, best)
+                if e:
+                    sentence += (f" This is the compute phase only; including the separately recorded start-up of "
+                                 f"{D.f_seconds(e['startup'])} the end-to-end time is {D.f_seconds(e['time'])} "
+                                 f"(end-to-end speedup {e['speedup']:.2f}\u00d7).")
             else:
                 sentence = (f"<b>{_e(g.label)}</b>: <b>no parallel configuration beat the sequential baseline</b> "
                             f"({D.f_seconds(best.baseline_time)}). The closest, {_e(cfg)}, took "
-                            f"{D.f_seconds(d['execution_time'])}: speedup {s:.2f}\u00d7 ({1 / s:.0f}\u00d7 slower), "
+                            f"{D.f_seconds(d['execution_time'])}: speedup {s:.2f}\u00d7 ({D.f_slower(s)}\u00d7 slower), "
                             f"efficiency {D.f_pct(d['efficiency'], ratio=True)}.")
             items.append(sentence)
         elif any(r.role == "no_baseline" for r in g.rows):
@@ -615,7 +620,7 @@ def _overview(kit, model):
                                                                     if r.reps_recorded == 0 else "none")
         exec_cell = D.f_seconds(r.exec_median) if r.exec_median is not None else _na()
         if r.reps_recorded > 1 and r.exec_min is not None:
-            exec_cell += f"<br/><font color='#4F4A57'>{D.f_seconds(r.exec_min)} \u2013 {D.f_seconds(r.exec_max)}</font>"
+            exec_cell += f"<br/><font color='#4F4A57'>{D.f_seconds_range(r.exec_min, r.exec_max)}</font>"
         size = f"{D.f_int(r.data_size)}<br/><font color='#4F4A57'>chunk {chunk}</font>"
         rows.append([_e(r.short_id), _e(r.engine_label), _e(_cfg(r)),
                      size, f"{r.reps_recorded}/{r.reps_configured}", exec_cell, kit.status(r.status)])
@@ -626,7 +631,11 @@ def _overview(kit, model):
             "execution time includes creating and closing the pool. With several repetitions the median is shown "
             "with the min\u2013max range. Reps = recorded / configured repetitions. Chunk = chunk size actually used "
             "by the engine (none = not chunked).")
-    return [table, kit.P(text, kit.note)]
+    out = [table, kit.P(text, kit.note)]
+    full = [(r.short_id, r.id) for r in model.experiments if r.id and not r.id.endswith(r.short_id)]
+    if full:                                  # ids were shortened: keep every full id once, here
+        out.append(kit.P("Full experiment ids: " + "; ".join(f"{_e(a)} = {_e(b)}" for a, b in full) + ".", kit.note))
+    return out
 
 
 def _coverage(kit, model):
@@ -683,7 +692,7 @@ def _groups(kit, model):
                 base = f"{D.f_seconds(r.baseline_time)}<br/><font color='#4F4A57'>{_e(r.baseline_match)}</font>"
                 sp = f"<b>{s:.2f}\u00d7</b>"
                 if s < 1.0:
-                    sp += f"<br/><font color='#A94438'>{1 / s:.0f}\u00d7 slower</font>"
+                    sp += f"<br/><font color='#A94438'>{D.f_slower(s)}\u00d7 slower</font>"
                 ef = D.f_pct(d["efficiency"], ratio=True)
                 if d["experiment_id"] in startup_ids:
                     end_to_end = True
@@ -855,8 +864,7 @@ def _task_execution(kit, model):
             startup = _na()
             startup_notes.setdefault(r.startup_note or "not stored in the experiment record", []).append(r.short_id)
         ts = r.task_stats
-        task_time = (f"{D.f_seconds(ts['mean'])}<br/><font color='#4F4A57'>{D.f_seconds(ts['min'])} \u2013 "
-                     f"{D.f_seconds(ts['max'])}</font>") if ts else _na()
+        task_time = (f"{D.f_seconds(ts['mean'])}<br/><font color='#4F4A57'>{D.f_seconds_range(ts['min'], ts['max'])}</font>") if ts else _na()
         if r.overhead is not None:
             over = D.f_seconds(r.overhead)
             if r.overhead_fraction is not None:
@@ -1116,6 +1124,14 @@ def _insights(kit, model):
                          f"({D.f_pct(worst_eff.data['efficiency'], ratio=True)} at "
                          f"{RM.config_label(worst_eff.data['mode'], worst_eff.data['n_workers'], None, None, True, False)}), "
                          f"meaning less than half of the added workers' capacity is converted into useful speedup.")
+    for g in model.groups:
+        for rr in g.rows:
+            e = D.end_to_end(model, rr)
+            if e and e["speedup"] < 1.0:
+                items.append(f"For <b>{_e(g.label)}</b>, <b>{_e(rr.data['short_id'])}"
+                             f"</b> is faster only in its compute phase: counting its separately recorded start-up "
+                             f"({D.f_seconds(e['startup'])}) the end-to-end time is {D.f_seconds(e['time'])}, an "
+                             f"end-to-end speedup of {e['speedup']:.2f}\u00d7 (below 1\u00d7).")
     parallel = [r for r in model.experiments if not r.is_sequential and r.reps_recorded]
     with_mem = [r for r in parallel if r.memory_increase_mb is not None]
     if with_mem:
@@ -1139,8 +1155,9 @@ def _insights(kit, model):
                      f"25% for every worker.")
     balanced = [r for r in parallel if r.workers.imbalance is not None and r.workers.imbalance <= 1.2]
     if balanced and not imbalanced:
+        idle_clause = " but workers were mostly idle (see above)" if low else ""
         items.append(f"Work was evenly spread: load imbalance stays at or below 1.20 in all {len(balanced)} parallel "
-                     f"experiment(s) where it could be computed.")
+                     f"experiment(s) where it could be computed{',' if low else '.'}{idle_clause + '.' if low else ''}")
     missing = [r for r in parallel if not r.workers.available or not r.task_stats]
     if missing:
         items.append(f"Task and worker measurements are missing for {len(missing)} of {len(parallel)} parallel "
@@ -1175,7 +1192,8 @@ def _appendix(kit, h1, model):
                                  "otherwise the fastest sequential run of that engine and size). No theoretical or "
                                  "substituted baseline is ever used; every row is one stored experiment, never pooled."),
         ("Scalability", "Speedup against the number of workers (or time against data size). A curve is drawn only "
-                        "with at least 3 distinct worker counts (2 data sizes); fewer is a comparison, not scaling."),
+                        "with at least 3 distinct worker counts in ONE execution mode (the 1-worker sequential baseline counts as "
+                        "one; 2 data sizes for the data-size curve); fewer is a comparison, not scaling."),
         ("CPU", "Reported on the engine's own basis: <i>system-wide</i> (includes other programs) or <i>experiment "
                 "processes</i> (driver and workers only); the two are not comparable. Withheld for runs shorter than "
                 "100 ms, where the OS CPU counter (about 16 ms steps) is too coarse."),

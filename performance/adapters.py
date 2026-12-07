@@ -91,6 +91,8 @@ def _monitor_extra(perf):
     out = {}
     if perf.get("elapsed") is not None:
         out["monitor_window_seconds"] = perf["elapsed"]
+    if perf.get("monitor_scope") is not None:
+        out["monitor_scope"] = perf["monitor_scope"]       # "timed phase" | "whole call"
     if perf.get("cpu_timer_resolution") is not None:
         out["cpu_timer_resolution"] = perf["cpu_timer_resolution"]
     return out

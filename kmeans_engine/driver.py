@@ -1,9 +1,23 @@
+import logging
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from . import kmeans_core
 from .preprocessing import array_checksum
+
+
+log = logging.getLogger(__name__)
+
+
+def notify(callback):
+    """Call an optional ``on_timed_start`` / ``on_timed_end`` hook. A broken monitor must never fail a run."""
+    if callback is None:
+        return
+    try:
+        callback()
+    except Exception as exc:                           # noqa: BLE001
+        log.warning("timed-phase hook failed: %r", exc)
 
 
 @dataclass

@@ -5,6 +5,7 @@ worker counts (scalability test), then writes CSV, charts and a PDF report.
     python -m experiment_manager.benchmark_suite --engine monte_carlo --preset quick
     python -m experiment_manager.benchmark_suite --engine graph --algorithm pagerank --sizes 5000 20000 --workers 1 2 4
     python -m experiment_manager.benchmark_suite --engine monte_carlo --preset project --repeat 3
+    python -m experiment_manager.benchmark_suite --engine kmeans --sizes 100000 --workers 3 5 --chunk-size 20000
 
 Presets: quick = small and fast (check that everything works),
          project = the sizes required by the project description.
@@ -22,14 +23,28 @@ PRESETS = {
 }
 
 
+MIN_REPETITIONS = 3      # fewer repetitions give no variance estimate (the report shows min-max and the median)
+
+
+def common_chunk_size(size, workers):
+    """One chunk size for every configuration of a data size: the largest worker count gets one chunk per worker."""
+    return max(1, -(-int(size) // max(1, max(workers))))
+
+
 def build_suite(engine, sizes, workers, modes=("multiprocessing", "distributed"),
-                algorithm=None, repetitions=1, chunk_size=None, seed=42):
+                algorithm=None, repetitions=MIN_REPETITIONS, chunk_size=None, seed=42):
     """List of configs: for every size one sequential baseline, then every
-    parallel mode with every worker count."""
+    parallel mode with every worker count.
+
+    Comparable by construction (K-Means): every config of a data size, the sequential baseline included, gets the
+    SAME chunk size (``chunk_size``, or ``common_chunk_size`` when none is given), so the report matches the
+    baseline by chunk size instead of falling back to "fastest sequential run (different chunk size)". Other
+    engines keep the engine default unless a chunk size is given. Every config repeats ``repetitions`` times."""
     configs = []
     for size in sizes:
+        chunk = chunk_size if (chunk_size is not None or engine != "kmeans") else common_chunk_size(size, workers)
         base = dict(engine=engine, data_size=size, algorithm=algorithm, repetitions=repetitions,
-                    chunk_size=chunk_size, seed=seed)
+                    chunk_size=chunk, seed=seed)
         configs.append(ExperimentConfig(mode="sequential", n_workers=1, **base))
         for mode in modes:
             for w in workers:
@@ -74,14 +89,20 @@ def main():
     p.add_argument("--sizes", type=int, nargs="+", help="overrides the preset sizes")
     p.add_argument("--workers", type=int, nargs="+", default=[1, 2, 4])
     p.add_argument("--modes", nargs="+", default=["multiprocessing", "distributed"])
-    p.add_argument("--repeat", type=int, default=1)
+    p.add_argument("--repeat", type=int, default=MIN_REPETITIONS,
+                   help=f"repetitions of every experiment (default {MIN_REPETITIONS}; fewer than that have no "
+                        "variance estimate)")
+    p.add_argument("--chunk-size", type=int, default=None,
+                   help="one chunk size for ALL modes incl. sequential (K-Means default: size / largest worker count)")
     p.add_argument("--results", default="results", help="folder of the experiment history")
     p.add_argument("--out", default=os.path.join("results", "benchmark"))
     a = p.parse_args()
 
     algorithm = a.algorithm or ("pagerank" if a.engine == "graph" else None)
     sizes = a.sizes or PRESETS[a.preset][a.engine]
-    configs = build_suite(a.engine, sizes, a.workers, a.modes, algorithm, a.repeat)
+    if a.repeat < MIN_REPETITIONS:
+        print(f"warning: --repeat {a.repeat} < {MIN_REPETITIONS}: no variance estimate for these experiments")
+    configs = build_suite(a.engine, sizes, a.workers, a.modes, algorithm, a.repeat, chunk_size=a.chunk_size)
     print(f"{len(configs)} experiments")
 
     manager = ExperimentManager(a.results)
