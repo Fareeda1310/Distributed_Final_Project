@@ -19,9 +19,12 @@ from .report_data import f_seconds
 DPI = 200
 FULL_W, HALF_W = 6.85, 3.35         # inches: page width 21 cm - 2 x 1.8 cm margins = 17.4 cm = 6.85 in
 
-PALETTE = {"sequential": "#64748b", "multiprocessing": "#2563eb", "distributed": "#ea580c"}
-SERIES_COLORS = ["#2563eb", "#ea580c", "#059669", "#7c3aed", "#db2777", "#ca8a04"]
-INK, MUTED, GRID = "#1f2937", "#6b7280", "#d9dee7"
+# Palette: deep purple = primary series, mauve = secondary / comparison, lavender = tertiary.
+PURPLE, MAUVE, LAVENDER = "#59358C", "#8966B5", "#B7A0D9"
+NEUTRAL, NEUTRAL_LIGHT = "#8E8799", "#B3ADBD"                 # baselines, reference lines, spines
+PALETTE = {"sequential": "#8E8799", "multiprocessing": PURPLE, "distributed": MAUVE}
+SERIES_COLORS = [PURPLE, MAUVE, LAVENDER, "#3A2160", "#A58BCB", "#D3C5E8"]
+INK, MUTED, GRID = "#111111", "#4F4A57", "#E7E0F0"
 
 
 def _fig(width, height):
@@ -31,7 +34,7 @@ def _fig(width, height):
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
     for side in ("left", "bottom"):
-        ax.spines[side].set_color("#9aa4b2")
+        ax.spines[side].set_color(NEUTRAL_LIGHT)
     ax.tick_params(colors=INK, labelsize=8, length=3)
     ax.grid(True, axis="y", color=GRID, linewidth=0.6)
     ax.set_axisbelow(True)
@@ -95,9 +98,9 @@ def line_chart(series, title, xlabel, ylabel, ideal=None, width=HALF_W, height=2
         xs, ys = zip(*points)
         ax.plot(xs, ys, marker="o", markersize=4, linewidth=1.6, label=name, color=color, zorder=3)
     if ideal:
-        ax.plot(ideal, ideal, linestyle="--", linewidth=1, color="#9aa4b2", label="ideal (linear)", zorder=2)
+        ax.plot(ideal, ideal, linestyle="--", linewidth=1, color=NEUTRAL_LIGHT, label="ideal (linear)", zorder=2)
     if baseline is not None:
-        ax.axhline(baseline, linestyle="--", linewidth=1, color="#9aa4b2", label=f"ideal ({baseline:g})", zorder=2)
+        ax.axhline(baseline, linestyle="--", linewidth=1, color=NEUTRAL_LIGHT, label=f"ideal ({baseline:g})", zorder=2)
     ax.grid(True, axis="x", color=GRID, linewidth=0.6)
     ax.set_xlabel(xlabel, fontsize=8)
     ax.set_ylabel(ylabel, fontsize=8)
@@ -114,7 +117,7 @@ def scalability_chart(series, title, width=HALF_W, height=2.6):
     fig, ax = _fig(width, height)
     for mode, points in series.items():
         xs, ys = zip(*points)
-        ax.plot(xs, ys, marker="o", markersize=4, linewidth=1.6, label=mode, color=PALETTE.get(mode, "#2563eb"))
+        ax.plot(xs, ys, marker="o", markersize=4, linewidth=1.6, label=mode, color=PALETTE.get(mode, PURPLE))
     ax.set_xscale("log")
     ax.set_yscale("log")
     from matplotlib.ticker import FuncFormatter
@@ -138,7 +141,7 @@ def worker_utilization_chart(labels, utilization, title, width=HALF_W, height=2.
     """One bar per REAL worker. ``utilization`` in 0..1; the axis is fixed to 0-100 % so bars are comparable."""
     fig, ax = _fig(width, height)
     xs = list(range(len(labels)))
-    bars = ax.bar(xs, [100 * u for u in utilization], color="#2563eb", width=0.6, zorder=3)
+    bars = ax.bar(xs, [100 * u for u in utilization], color=PURPLE, width=0.6, zorder=3)
     for x, u in zip(xs, utilization):
         ax.annotate(f"{100 * u:.0f}%", (x, 100 * u), xytext=(0, 2), textcoords="offset points", ha="center",
                     va="bottom", fontsize=8, color=INK)
@@ -158,7 +161,7 @@ def histogram_chart(values, title, xlabel, width=HALF_W, height=2.6, bins=None):
     fig, ax = _fig(width, height)
     n = len(values)
     bins = bins or max(5, min(20, int(n ** 0.5) + 1))
-    ax.hist(values, bins=bins, color="#2563eb", edgecolor="white", linewidth=0.5, zorder=3)
+    ax.hist(values, bins=bins, color=PURPLE, edgecolor="white", linewidth=0.5, zorder=3)
     ax.set_xlabel(xlabel, fontsize=8)
     ax.set_ylabel("Number of tasks", fontsize=8)
     ax.yaxis.set_major_locator(MaxNLocator(integer=True))
@@ -168,14 +171,14 @@ def histogram_chart(values, title, xlabel, width=HALF_W, height=2.6, bins=None):
 
 # ====================================================================== multi-panel charts (report v2)
 HATCH_SYSTEM = "///"
-LIGHT = {"sequential": "#cbd5e1", "multiprocessing": "#bfdbfe", "distributed": "#fed7aa"}
+LIGHT = {"sequential": "#D4CFDC", "multiprocessing": LAVENDER, "distributed": "#D3C5E8"}
 
 
 def _style(ax, grid_axis="y"):
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
     for side in ("left", "bottom"):
-        ax.spines[side].set_color("#9aa4b2")
+        ax.spines[side].set_color(NEUTRAL_LIGHT)
     ax.tick_params(colors=INK, labelsize=8, length=3)
     ax.grid(True, axis=grid_axis, color=GRID, linewidth=0.6)
     ax.set_axisbelow(True)
@@ -216,7 +219,7 @@ def comparison_dashboard(labels, modes, times, whiskers, workers, speedups, effi
     has_e = any(v is not None for v in efficiencies)
     ncols = 1 + int(has_s) + int(has_e)
     fig, axes = _panels(width, height, ncols, [1.35] + [1.0] * (ncols - 1))
-    colors = [PALETTE.get(m, "#2563eb") for m in modes]
+    colors = [PALETTE.get(m, PURPLE) for m in modes]
     xs = list(range(len(times)))
 
     ax = axes[0]
@@ -244,16 +247,16 @@ def comparison_dashboard(labels, modes, times, whiskers, workers, speedups, effi
         ax.bar(px, [speedups[i] for i in idx], color=[colors[i] for i in idx], width=0.55, zorder=3)
         for x, i in zip(px, idx):
             if workers[i]:
-                ax.plot([x - 0.4, x + 0.4], [workers[i]] * 2, color="#475569", linewidth=1.3, linestyle=(0, (3, 2)),
+                ax.plot([x - 0.4, x + 0.4], [workers[i]] * 2, color="#4F4A57", linewidth=1.3, linestyle=(0, (3, 2)),
                         zorder=4)
         _value_labels(ax, px, [speedups[i] for i in idx], "{:.2f}\u00d7")
-        ax.axhline(1.0, color="#94a3b8", linewidth=0.8, zorder=2)
+        ax.axhline(1.0, color=NEUTRAL, linewidth=0.8, zorder=2)
         _labels(ax, px, [labels[i] for i in idx], width / ncols)
         top = max([speedups[i] for i in idx] + [workers[i] or 0 for i in idx] + [1.0])
         ax.set_ylim(0, top * 1.2)
         ax.set_xlim(-0.6, len(idx) - 0.4)
         ax.set_ylabel("Speedup (T_seq / T_par)", fontsize=8.5)
-        ax.plot([], [], color="#475569", linewidth=1.3, linestyle=(0, (3, 2)), label="ideal (= workers)")
+        ax.plot([], [], color="#4F4A57", linewidth=1.3, linestyle=(0, (3, 2)), label="ideal (= workers)")
         ax.legend(fontsize=7.5, frameon=False, loc="upper left")
         _title(ax, "Speedup")
     if has_e:
@@ -262,7 +265,7 @@ def comparison_dashboard(labels, modes, times, whiskers, workers, speedups, effi
         px = list(range(len(idx)))
         ax.bar(px, [100 * efficiencies[i] for i in idx], color=[colors[i] for i in idx], width=0.55, zorder=3)
         _value_labels(ax, px, [100 * efficiencies[i] for i in idx], "{:.0f}%")
-        ax.axhline(100, color="#94a3b8", linewidth=1, linestyle="--", zorder=2)
+        ax.axhline(100, color=NEUTRAL, linewidth=1, linestyle="--", zorder=2)
         _labels(ax, px, [labels[i] for i in idx], width / ncols)
         top = max([100 * efficiencies[i] for i in idx] + [100.0])
         ax.set_ylim(0, top * 1.2)
@@ -300,25 +303,25 @@ def resource_chart(labels, cpu_avg, cpu_peak, cpu_system, memory_mb, width=FULL_
             if avg is None:
                 continue
             hatch = HATCH_SYSTEM if system else None
-            ax.barh(y + bh / 2, avg, bh, color="#2563eb", hatch=hatch, edgecolor="white", linewidth=0, zorder=3)
+            ax.barh(y + bh / 2, avg, bh, color=PURPLE, hatch=hatch, edgecolor="white", linewidth=0, zorder=3)
             ax.annotate(f"{avg:.1f}%", (avg, y + bh / 2), xytext=(3, 0), textcoords="offset points", va="center",
                         fontsize=7.5, color=INK)
             if peak is not None:
-                ax.barh(y - bh / 2, peak, bh, color="#93c5fd", hatch=hatch, edgecolor="white", linewidth=0, zorder=3)
+                ax.barh(y - bh / 2, peak, bh, color=MAUVE, hatch=hatch, edgecolor="white", linewidth=0, zorder=3)
                 ax.annotate(f"{peak:.1f}%", (peak, y - bh / 2), xytext=(3, 0), textcoords="offset points",
                             va="center", fontsize=7.5, color=INK)
         top = max([v for v in cpu_avg if v is not None] + [v for v in cpu_peak if v is not None] + [1.0])
         ax.set_xlim(0, max(top * 1.22, 10))
         ax.set_xlabel("CPU, % of all cores", fontsize=8.5)
-        handles = [Patch(facecolor="#2563eb", label="CPU average"), Patch(facecolor="#93c5fd", label="CPU peak")]
+        handles = [Patch(facecolor=PURPLE, label="CPU average"), Patch(facecolor=MAUVE, label="CPU peak")]
         if any(cpu_system[i] for i, v in enumerate(cpu_avg) if v is not None):
-            handles.append(Patch(facecolor="#e5e7eb", hatch=HATCH_SYSTEM, edgecolor="#6b7280",
+            handles.append(Patch(facecolor="#EAE2F4", hatch=HATCH_SYSTEM, edgecolor=MUTED,
                                  label="hatched = system-wide reading"))
         _title(ax, "CPU usage")
     if show_mem:
         ax = axes[k]
         vals = [(y, v) for y, v in zip(ys, memory_mb) if v is not None]
-        ax.barh([y for y, _ in vals], [v for _, v in vals], 0.5, color="#7c3aed", zorder=3)
+        ax.barh([y for y, _ in vals], [v for _, v in vals], 0.5, color=MAUVE, zorder=3)
         for y, v in vals:
             ax.annotate(f"{v:.0f} MB", (v, y), xytext=(3, 0), textcoords="offset points", va="center", fontsize=7.5,
                         color=INK)
@@ -355,8 +358,8 @@ def time_breakdown_chart(labels, startup, work, overhead, inside=None, width=FUL
     ys = list(range(n))[::-1]
     for y, st, wk, ov, ins in zip(ys, startup, work, overhead, inside):
         left = 0.0
-        for value, color, hatch in ((st, "#94a3b8", "///" if ins else None), (wk, "#2563eb", None),
-                                    (ov, "#ea580c", None)):
+        for value, color, hatch in ((st, NEUTRAL, "///" if ins else None), (wk, PURPLE, None),
+                                    (ov, MAUVE, None)):
             if value is not None and value > 0:
                 ax.barh(y, value, left=left, color=color, height=0.55, zorder=3, hatch=hatch,
                         edgecolor="white" if hatch else color, linewidth=0)
@@ -368,10 +371,10 @@ def time_breakdown_chart(labels, startup, work, overhead, inside=None, width=FUL
     ax.set_ylim(-0.7, n - 0.3)
     ax.set_xlabel("Seconds", fontsize=8.5)
     ax.set_xlim(0, max(((s or 0) + w + o) for s, w, o in zip(startup, work, overhead)) * 1.18)
-    handles = [Patch(color="#94a3b8", label="pool / cluster start-up"),
-               Patch(facecolor="#94a3b8", hatch="///", edgecolor="white", label="start-up inside the timed phase"),
-               Patch(color="#2563eb", label="compute + driver work"),
-               Patch(color="#ea580c", label="non-compute overhead (estimate)")]
+    handles = [Patch(color=NEUTRAL, label="pool / cluster start-up"),
+               Patch(facecolor=NEUTRAL, hatch="///", edgecolor="white", label="start-up inside the timed phase"),
+               Patch(color=PURPLE, label="compute + driver work"),
+               Patch(color=MAUVE, label="non-compute overhead (estimate)")]
     keep = [h for h in handles if not (h.get_label().startswith("pool") and all(inside))
             and not (h.get_label().startswith("start-up inside") and not any(inside))]
     try:
@@ -392,11 +395,11 @@ def task_profile_chart(values, title, width=FULL_W, height=2.5):
     lo, hi = min(vals), max(vals)
     bins = max(5, min(15, int(len(vals) ** 0.5) + 2))
     if hi - lo < 1e-12:
-        a1.hist(vals, bins=1, range=(lo - 0.5, hi + 0.5), color="#2563eb", edgecolor="white", zorder=3)
+        a1.hist(vals, bins=1, range=(lo - 0.5, hi + 0.5), color=PURPLE, edgecolor="white", zorder=3)
     else:
-        a1.hist(vals, bins=bins, color="#2563eb", edgecolor="white", linewidth=0.5, zorder=3)
-    a1.axvline(mean(vals), color="#ea580c", linewidth=1.4, zorder=4, label=f"mean {mean(vals):.3g} {unit}")
-    a1.axvline(median(vals), color="#059669", linewidth=1.4, linestyle="--", zorder=4,
+        a1.hist(vals, bins=bins, color=PURPLE, edgecolor="white", linewidth=0.5, zorder=3)
+    a1.axvline(mean(vals), color=MAUVE, linewidth=1.4, zorder=4, label=f"mean {mean(vals):.3g} {unit}")
+    a1.axvline(median(vals), color=LAVENDER, linewidth=1.4, linestyle="--", zorder=4,
                label=f"median {median(vals):.3g} {unit}")
     a1.legend(fontsize=7.5, frameon=False, loc="upper right")
     a1.set_xlabel(f"Task duration ({unit})", fontsize=8.5)
@@ -405,9 +408,9 @@ def task_profile_chart(values, title, width=FULL_W, height=2.5):
     _title(a1, "Task duration distribution")
     order = sorted(vals, reverse=True)
     xs = list(range(1, len(order) + 1))
-    a2.vlines(xs, 0, order, color="#93c5fd", linewidth=1.2, zorder=2)
-    a2.scatter(xs, order, s=14, color="#2563eb", zorder=3)
-    a2.axhline(mean(vals), color="#ea580c", linewidth=1.0, zorder=1)
+    a2.vlines(xs, 0, order, color=LAVENDER, linewidth=1.2, zorder=2)
+    a2.scatter(xs, order, s=14, color=PURPLE, zorder=3)
+    a2.axhline(mean(vals), color=MAUVE, linewidth=1.0, zorder=1)
     a2.set_ylim(0, hi * 1.15 if hi > 0 else 1)
     a2.xaxis.set_major_locator(MaxNLocator(integer=True, nbins=8))
     a2.set_xlabel("Task rank (longest first)", fontsize=8.5)
@@ -446,12 +449,12 @@ def utilization_grid(panels, width=FULL_W, ncols=2):
         _style(ax, "x")
         ys = list(range(len(labels)))[::-1]
         pct = [100 * u for u in util]
-        ax.barh(ys, pct, color="#2563eb", height=0.62, zorder=3)
+        ax.barh(ys, pct, color=PURPLE, height=0.62, zorder=3)
         for y, v, t in zip(ys, pct, tasks):
             text = _pct_text(v) + (f" \u00b7 {t} task{'s' if t != 1 else ''}" if t is not None else "")
             ax.annotate(text, (v, y), xytext=(3, 0), textcoords="offset points", va="center", fontsize=7.5, color=INK)
         if axis_max == 100:
-            ax.axvline(100, color="#94a3b8", linewidth=0.8, linestyle="--", zorder=2)
+            ax.axvline(100, color=NEUTRAL, linewidth=0.8, linestyle="--", zorder=2)
         ax.set_yticks(ys)
         ax.set_yticklabels(labels, fontsize=8)
         ax.set_ylim(-0.7, len(labels) - 0.3)
@@ -485,15 +488,15 @@ def task_box_chart(labels, series, width=FULL_W):
     ax.grid(True, axis="x", color=GRID, linewidth=0.6)
     ys = list(range(n))[::-1]
     box_kw = dict(positions=ys, widths=0.55, patch_artist=True, manage_ticks=False,
-                  flierprops=dict(marker="o", markersize=3, markerfacecolor="#ea580c", markeredgewidth=0),
-                  medianprops=dict(color="#0f2a47", linewidth=1.6), whiskerprops=dict(color="#64748b", linewidth=1),
-                  capprops=dict(color="#64748b", linewidth=1))
+                  flierprops=dict(marker="o", markersize=3, markerfacecolor=MAUVE, markeredgewidth=0),
+                  medianprops=dict(color=INK, linewidth=1.6), whiskerprops=dict(color="#8E8799", linewidth=1),
+                  capprops=dict(color="#8E8799", linewidth=1))
     try:                                          # matplotlib >= 3.10: `vert` is deprecated (removed in 3.13)
         bp = ax.boxplot(data, orientation="horizontal", **box_kw)
     except TypeError:                             # older matplotlib has no `orientation`
         bp = ax.boxplot(data, vert=False, **box_kw)
     for box in bp["boxes"]:
-        box.set(facecolor="#bfdbfe", edgecolor="#2563eb", linewidth=1, zorder=3)
+        box.set(facecolor=LAVENDER, edgecolor=PURPLE, linewidth=1, zorder=3)
     meds = [median(d) for d in data]
     lows = [min(d) for d in data if min(d) > 0]
     if lows and max(max(d) for d in data) / min(lows) > 50:
