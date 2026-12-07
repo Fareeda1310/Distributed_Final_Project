@@ -32,6 +32,16 @@ MAX_TASK_BOXES = 12            # experiments in the comparison box plot
 MAX_BREAKDOWN_ROWS = 12
 MAX_ERROR_CHARS = 600
 
+# Palette: black headings, deep purple rules / accents / figures, mauve and lavender as supporting tones.
+PURPLE, MAUVE, LAVENDER = "#59358C", "#8966B5", "#B7A0D9"
+LILAC = "#EAE2F4"
+HEAD = "#111111"                                    # main headings and sub-headings
+INK, MUTED, RULE = "#222222", "#4F4A57", "#B7A0D9"  # body text, dark grey notes, hairlines
+OK_TXT, MAUVE_TXT, AMBER, RED = PURPLE, MAUVE, "#A9701F", "#A94438"   # "recorded / yes", secondary text; warn / error keep their hues
+RECOVERY = MAUVE                                    # large recovery figures
+NA_GREY = "#9A94A6"                                 # unavailable (N/A) large figures
+SERIF = "Times-Bold"
+
 
 class ReportDependencyError(RuntimeError):
     """A package needed for the PDF report is not installed."""
@@ -125,24 +135,61 @@ def _build(model, path, title):
 
         def _decorate(self, total):
             width, height = A4
+            left, right = 1.8 * cm, width - 1.8 * cm
+            hexc = self._hex
             self.saveState()
-            self.setFillColorRGB(0.059, 0.165, 0.278)                       # brand bar (navy) on every page
-            self.rect(0, height - 0.32 * cm, width, 0.32 * cm, stroke=0, fill=1)
-            self.setFillColorRGB(0.145, 0.388, 0.922)
-            self.rect(0, height - 0.32 * cm, 3.2 * cm, 0.32 * cm, stroke=0, fill=1)
-            self.setFont("Helvetica", 8)
-            self.setFillColorRGB(0.42, 0.45, 0.50)
-            self.setStrokeColorRGB(0.82, 0.85, 0.89)
-            self.setLineWidth(0.5)
-            if self._pageNumber > 1:                                         # page 1 has the title banner instead
-                self.line(1.8 * cm, height - 1.45 * cm, width - 1.8 * cm, height - 1.45 * cm)
-                self.drawString(1.8 * cm, height - 1.2 * cm, title)
-                self.drawRightString(width - 1.8 * cm, height - 1.2 * cm,
-                                     f"Generated {model.generated_at:%Y-%m-%d %H:%M}")
-            self.line(1.8 * cm, 1.35 * cm, width - 1.8 * cm, 1.35 * cm)
-            self.drawString(1.8 * cm, 0.9 * cm, f"{len(model.experiments)} experiment(s)")
-            self.drawRightString(width - 1.8 * cm, 0.9 * cm, f"Page {self._pageNumber} of {total}")
+            if self._pageNumber == 1:
+                self._ornament(width, height)
+            else:                                                         # running head: short purple tick + hairline
+                self.setStrokeColor(hexc(RULE)); self.setLineWidth(0.4)
+                self.line(left, height - 1.45 * cm, right, height - 1.45 * cm)
+                self.setStrokeColor(hexc(PURPLE)); self.setLineWidth(1.6)
+                self.line(left, height - 1.45 * cm, left + 1.6 * cm, height - 1.45 * cm)
+                self.setFont("Helvetica", 7.5)
+                self.setFillColor(hexc(MUTED))
+                self.drawString(left, height - 1.15 * cm, title)
+                self.drawRightString(right, height - 1.15 * cm, f"Generated {model.generated_at:%Y-%m-%d %H:%M}")
+            self.setStrokeColor(hexc(RULE)); self.setLineWidth(0.4)       # folio: hairline, purple tick, page number
+            self.line(left, 1.35 * cm, right, 1.35 * cm)
+            self.setStrokeColor(hexc(PURPLE)); self.setLineWidth(1.6)
+            self.line(right - 1.6 * cm, 1.35 * cm, right, 1.35 * cm)
+            self.setFont("Helvetica", 7.5)
+            self.setFillColor(hexc(MUTED))
+            self.drawString(left, 0.9 * cm, f"{len(model.experiments)} experiment(s)")
+            self.drawRightString(right, 0.9 * cm, f"Page {self._pageNumber} of {total}")
             self.restoreState()
+
+        @staticmethod
+        def _hex(value):
+            from reportlab.lib import colors
+            return colors.HexColor(value)
+
+        def _ornament(self, width, height):
+            """Minimal engineering motif for the first page: thin concentric arcs, a dot grid and ruler ticks."""
+            hexc = self._hex
+            cx, cy = width - 2.9 * cm, height - 3.3 * cm
+            self.setLineWidth(0.5)
+            self.setStrokeColor(hexc(MAUVE)); self.setStrokeAlpha(0.45)
+            for radius in (0.9, 1.7, 2.6, 3.6):
+                self.circle(cx, cy, radius * cm, stroke=1, fill=0)
+            self.setStrokeAlpha(0.8); self.setStrokeColor(hexc(PURPLE)); self.setLineWidth(0.8)
+            self.line(cx - 4.0 * cm, cy, cx + 4.0 * cm, cy)                 # horizontal axis through the centre
+            self.setStrokeAlpha(0.35); self.setLineWidth(0.4)
+            self.line(cx, cy - 4.0 * cm, cx, cy + 4.0 * cm)
+            self.setStrokeAlpha(0.7); self.setStrokeColor(hexc(MAUVE)); self.setLineWidth(0.5)
+            for i in range(-7, 8):                                          # ruler ticks on the horizontal axis
+                tick = 0.22 * cm if i % 5 == 0 else 0.11 * cm
+                self.line(cx + i * 0.5 * cm, cy, cx + i * 0.5 * cm, cy + tick)
+            self.setFillColor(hexc(MAUVE)); self.setFillAlpha(0.55)
+            for ix in range(7):                                              # dot grid, upper left of the motif
+                for iy in range(4):
+                    self.circle(cx - 3.9 * cm + ix * 0.38 * cm, cy + 1.0 * cm + iy * 0.38 * cm, 0.8, stroke=0, fill=1)
+            self.setFillAlpha(1)
+            self.setFillColor(hexc(PURPLE))
+            self.circle(cx, cy, 2.4, stroke=0, fill=1)                      # the centre point
+            self.setStrokeAlpha(1)
+            self.setStrokeColor(hexc(PURPLE)); self.setLineWidth(1.6)          # purple margin tick, top left
+            self.line(1.8 * cm, height - 1.35 * cm, 3.4 * cm, height - 1.35 * cm)
 
     doc = BaseDocTemplate(path, pagesize=A4, title=title, author="Distributed Computing GUI",
                           subject="Performance evaluation of distributed execution",
@@ -153,51 +200,83 @@ def _build(model, path, title):
     doc.build(_story(model, title, doc.width), canvasmaker=NumberedCanvas)
 
 
-class _Kit:
-    """Styles and small flowable factories shared by all sections."""
+class _SectionRule:
+    """Hairline across the text width with a short purple segment at its left end (flowable)."""
 
-    NAVY, ACCENT, INK, MUTED = "#0f2a47", "#2563eb", "#1f2937", "#6b7280"
-    ZEBRA, RULE, TILE = "#f3f6fa", "#cfd6e0", "#eef3fb"
-    STATUS = {"completed": "#15803d", "partial": "#b45309", "failed": "#b91c1c", "cancelled": "#6b7280"}
-    COVER = {"yes": ("#dcfce7", "#166534", "Yes"), "missing": ("#fef3c7", "#92400e", "N/A"),
-             "na": ("#eef1f5", "#6b7280", "\u2014"),
-             "incl": ("#e0e7ff", "#3730a3", "In time"), "short": ("#fee2e2", "#991b1b", "Too short")}
+    def __new__(cls, width):
+        from reportlab.platypus import Flowable
+
+        class Rule(Flowable):
+            def __init__(self, w):
+                super().__init__()
+                self.width, self.height = w, 4
+
+            def wrap(self, avail_w, avail_h):
+                return self.width, self.height
+
+            def draw(self):
+                from reportlab.lib import colors
+                from reportlab.lib.units import cm
+                c = self.canv
+                c.setStrokeColor(colors.HexColor(RULE)); c.setLineWidth(0.5)
+                c.line(0, 1, self.width, 1)
+                c.setStrokeColor(colors.HexColor(PURPLE)); c.setLineWidth(1.8)
+                c.line(0, 1, 2.0 * cm, 1)
+        return Rule(width)
+
+
+class _Kit:
+    """Styles and small flowable factories shared by all sections (editorial look: type, rules and space, no boxes)."""
+
+    NAVY, ACCENT, INK, MUTED = PURPLE, PURPLE, INK, MUTED      # legacy names kept: NAVY/ACCENT are now the deep purple
+    ZEBRA, RULE = LILAC, RULE
+    STATUS = {"completed": OK_TXT, "partial": AMBER, "failed": RED, "cancelled": MUTED}
+    # coverage / support states: (unused fill, text colour, label); light type only, no filled cells
+    COVER = {"yes": (None, OK_TXT, "Yes"), "missing": (None, AMBER, "N/A"),
+             "na": (None, MUTED, "\u2014"),
+             "incl": (None, MAUVE_TXT, "In time"), "short": (None, RED, "Too short")}
 
     def __init__(self, width):
         from reportlab.lib import colors
         from reportlab.lib.enums import TA_CENTER, TA_RIGHT
         from reportlab.lib.styles import ParagraphStyle
         self.colors, self.width = colors, width
-        base = dict(fontName="Helvetica", textColor=colors.HexColor(self.INK))
-        self.body = ParagraphStyle("body", fontSize=9.5, leading=13.5, spaceAfter=4, **base)
+        base = dict(fontName="Helvetica", textColor=colors.HexColor(INK))
+        self.body = ParagraphStyle("body", fontSize=9.5, leading=13, spaceAfter=3, **base)
         self.small = ParagraphStyle("small", parent=self.body, fontSize=8, leading=10.2, spaceAfter=0)
-        self.note = ParagraphStyle("note", parent=self.small, textColor=colors.HexColor(self.MUTED), spaceBefore=3,
+        self.note = ParagraphStyle("note", parent=self.small, textColor=colors.HexColor(MUTED), spaceBefore=3,
                                    spaceAfter=4)
-        self.caption = ParagraphStyle("caption", parent=self.small, textColor=colors.HexColor(self.MUTED),
+        self.caption = ParagraphStyle("caption", parent=self.small, textColor=colors.HexColor(MUTED),
                                       fontName="Helvetica-Oblique", spaceBefore=3, spaceAfter=9)
-        self.title = ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=18.5, leading=23,
-                                    textColor=colors.white, spaceAfter=3)
-        self.subtitle = ParagraphStyle("subtitle", fontName="Helvetica", fontSize=9.5, leading=13,
-                                       textColor=colors.HexColor("#c7d6ee"), spaceAfter=0)
-        self.banner_meta = ParagraphStyle("banner_meta", parent=self.subtitle, fontSize=8.5, leading=11,
-                                          textColor=colors.HexColor("#93b4e8"), spaceBefore=8)
-        self.h1 = ParagraphStyle("h1", fontName="Helvetica-Bold", fontSize=14, leading=18, spaceBefore=0,
-                                 spaceAfter=0, textColor=colors.HexColor(self.NAVY), keepWithNext=1)
-        self.h2 = ParagraphStyle("h2", fontName="Helvetica-Bold", fontSize=10.5, leading=13.5, spaceBefore=9,
-                                 spaceAfter=4, textColor=colors.HexColor(self.INK))
-        self.bullet = ParagraphStyle("bullet", parent=self.body, leftIndent=12, bulletIndent=1, spaceAfter=4)
+        # masthead
+        self.eyebrow = ParagraphStyle("eyebrow", fontName="Helvetica-Bold", fontSize=7.5, leading=10,
+                                      textColor=colors.HexColor(MAUVE_TXT), spaceAfter=7, charSpace=1.6)
+        self.title = ParagraphStyle("title", fontName=SERIF, fontSize=28, leading=31, textColor=colors.HexColor(HEAD),
+                                    spaceAfter=0, rightIndent=3.6 * 28.3465)
+        self.subtitle = ParagraphStyle("subtitle", fontName="Helvetica", fontSize=9.5, leading=14,
+                                       textColor=colors.HexColor(INK), spaceAfter=0, rightIndent=3.2 * 28.3465)
+        self.meta_label = ParagraphStyle("meta_label", parent=self.small, fontName="Helvetica-Bold", fontSize=6.8,
+                                         leading=9, textColor=colors.HexColor(PURPLE), charSpace=0.9)
+        self.meta_value = ParagraphStyle("meta_value", parent=self.small, fontSize=8.5, leading=11)
+        self.h1 = ParagraphStyle("h1", fontName=SERIF, fontSize=17, leading=21, spaceBefore=0, spaceAfter=0,
+                                 textColor=colors.HexColor(HEAD), keepWithNext=1)
+        self.h2 = ParagraphStyle("h2", fontName="Helvetica-Bold", fontSize=10.5, leading=13.5, spaceBefore=7,
+                                 spaceAfter=3, textColor=colors.HexColor(HEAD))
+        self.bullet = ParagraphStyle("bullet", parent=self.body, leftIndent=12, bulletIndent=1, spaceAfter=3)
         self.cell = ParagraphStyle("cell", parent=self.small, fontSize=8, leading=10)
         self.cell_r = ParagraphStyle("cell_r", parent=self.cell, alignment=TA_RIGHT)
         self.cell_c = ParagraphStyle("cell_c", parent=self.cell, alignment=TA_CENTER)
-        self.head = ParagraphStyle("head", parent=self.cell, fontName="Helvetica-Bold", textColor=colors.white)
+        self.head = ParagraphStyle("head", parent=self.cell, fontName="Helvetica-Bold", fontSize=7.6, leading=9.5,
+                                   textColor=colors.HexColor(PURPLE))
         self.head_r = ParagraphStyle("head_r", parent=self.head, alignment=TA_RIGHT)
         self.head_c = ParagraphStyle("head_c", parent=self.head, alignment=TA_CENTER)
-        self.tile_label = ParagraphStyle("tile_label", parent=self.small, fontName="Helvetica-Bold", fontSize=7.5,
-                                         leading=9.5, textColor=colors.HexColor(self.MUTED))
-        self.tile_value = ParagraphStyle("tile_value", parent=self.small, fontName="Helvetica-Bold", fontSize=19,
-                                         leading=23, textColor=colors.HexColor(self.NAVY))
-        self.tile_sub = ParagraphStyle("tile_sub", parent=self.small, fontSize=8, leading=10,
-                                       textColor=colors.HexColor(self.MUTED))
+        # headline figures: large serif value, small label above, quiet note below
+        self.tile_label = ParagraphStyle("tile_label", parent=self.small, fontName="Helvetica-Bold", fontSize=6.8,
+                                         leading=9, textColor=colors.HexColor(MUTED), charSpace=0.9)
+        self.tile_value = ParagraphStyle("tile_value", parent=self.small, fontName=SERIF, fontSize=24,
+                                         leading=28, textColor=colors.HexColor(PURPLE))
+        self.tile_sub = ParagraphStyle("tile_sub", parent=self.small, fontSize=7.6, leading=9.6,
+                                       textColor=colors.HexColor(MUTED))
         self._fig = 0
 
     # ---- text blocks
@@ -214,19 +293,16 @@ class _Kit:
         return self.P(f"<b>Figure {self._fig}.</b> {text}", self.caption)
 
     def section(self, number, text):
-        """Section heading with an accent rule; the CondPageBreak keeps it from being stranded at a page bottom."""
+        """Serif section title with a hairline + purple tick; CondPageBreak keeps it from stranding at a page bottom."""
         from reportlab.lib.units import cm
-        from reportlab.platypus import CondPageBreak, Spacer, Table, TableStyle
-        bar = Table([[self.P(f"<font color='{self.ACCENT}'>{number}</font>&nbsp;&nbsp;{_e(text)}", self.h1)]],
-                    colWidths=[self.width])
-        bar.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, -1), 1.4, self.colors.HexColor(self.ACCENT)),
-                                 ("LEFTPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-                                 ("TOPPADDING", (0, 0), (-1, -1), 0)]))
-        return [CondPageBreak(4.5 * cm), Spacer(1, 11), bar, Spacer(1, 7)]
+        from reportlab.platypus import CondPageBreak, Spacer
+        title = self.P(f"<font color='{MAUVE}' name='Times-Roman'>{number}</font>&nbsp;&nbsp;&nbsp;{_e(text)}", self.h1)
+        return [CondPageBreak(3.4 * cm), Spacer(1, 9), title, Spacer(1, 2), _SectionRule(self.width), Spacer(1, 6)]
 
     # ---- tables
     def table(self, header, rows, widths_cm, right=(), status_col=None):
-        """Repeating header, zebra rows, wrapped cells. ``rows``: list of lists of str / Paragraph-ready markup."""
+        """Light table: purple header type between two rules, hairlines between rows, no frame, no grid.
+        Rows: list of lists of str / Paragraph-ready markup. A faint aqua band marks alternate rows only in long tables."""
         from reportlab.lib.units import cm
         from reportlab.platypus import Paragraph, Table, TableStyle
         colors = self.colors
@@ -236,14 +312,18 @@ class _Kit:
         total = sum(widths_cm)
         widths = [w * cm * (self.width / (total * cm)) for w in widths_cm]
         table = Table(data, colWidths=widths, repeatRows=1, hAlign="LEFT")
-        style = [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(self.NAVY)),
-                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                 ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        last = len(data) - 1
+        style = [("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                 ("TOPPADDING", (0, 0), (-1, -1), 3.4), ("BOTTOMPADDING", (0, 0), (-1, -1), 3.4),
                  ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-                 ("LINEBELOW", (0, 0), (-1, -1), 0.4, colors.HexColor(self.RULE)),
-                 ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor(self.RULE))]
-        for i in range(2, len(data), 2):
-            style.append(("BACKGROUND", (0, i), (-1, i), colors.HexColor(self.ZEBRA)))
+                 ("LEFTPADDING", (0, 0), (0, -1), 0), ("RIGHTPADDING", (-1, 0), (-1, -1), 0),
+                 ("LINEABOVE", (0, 0), (-1, 0), 0.9, colors.HexColor(PURPLE)),
+                 ("LINEBELOW", (0, 0), (-1, 0), 0.5, colors.HexColor(PURPLE)),
+                 ("LINEBELOW", (0, 1), (-1, last - 1), 0.3, colors.HexColor(RULE)),
+                 ("LINEBELOW", (0, last), (-1, last), 0.9, colors.HexColor(PURPLE))]
+        if len(rows) >= 8:
+            for i in range(2, len(data), 2):
+                style.append(("BACKGROUND", (0, i), (-1, i), colors.HexColor(LILAC)))
         table.setStyle(TableStyle(style))
         return table
 
@@ -282,7 +362,7 @@ def _pct(value, digits=None):
 
 
 def _na(text=NA):
-    return f'<font color="#6b7280">{_e(text)}</font>'
+    return f'<font color="#4F4A57">{_e(text)}</font>'
 
 
 def _cfg(row):
@@ -316,9 +396,9 @@ def _story(model, title, width):
     from reportlab.platypus import Spacer
 
     kit = _Kit(width)
-    story = [_banner(kit, model, title), Spacer(1, 10)]
+    story = _cover(kit, model, title)
     if not model.is_empty:
-        story += [_kpi_tiles(kit, model), Spacer(1, 4)]
+        story += [_key_figures(kit, model), Spacer(1, 6)]
     n = [0]
 
     def h1(text):
@@ -349,13 +429,13 @@ def _story(model, title, width):
 
 
 def _guard_h2(story, kit):
-    """A sub-heading needs room for itself plus a table header and two rows (4 cm), else it moves to the next page."""
+    """A sub-heading needs room for itself plus a table header and two rows (3 cm), else it moves to the next page."""
     from reportlab.lib.units import cm
     from reportlab.platypus import CondPageBreak, Paragraph
     out = []
     for flowable in story:
         if isinstance(flowable, Paragraph) and flowable.style.name == kit.h2.name:
-            out.append(CondPageBreak(4 * cm))
+            out.append(CondPageBreak(3 * cm))
         out.append(flowable)
     return out
 
@@ -384,21 +464,51 @@ def _lead(heading, content, keep=2, width=17.4 * 28.3465, limit=7.5 * 28.3465):
 
 
 # ====================================================================== sections
-def _banner(kit, model, title):
-    """Dark title banner: report title, one-line description, generation time."""
-    from reportlab.platypus import Table, TableStyle
+def _cover(kit, model, title):
+    """Editorial masthead (top of page 1): eyebrow, large serif title, purple accent line, description, metadata.
+
+    The page-1 motif (arcs, dot grid, ruler ticks) is drawn by the page canvas; nothing here is boxed or filled.
+    """
+    from reportlab.lib.units import cm
+    from reportlab.platypus import HRFlowable, Spacer, Table, TableStyle
     colors = kit.colors
-    inner = [kit.P(_e(title), kit.title),
-             kit.P("Execution time, speedup, efficiency, resource usage, task execution and worker distribution. "
-                   "Every value is a stored measurement or is derived from stored values; anything unavailable is "
-                   "marked and explained.", kit.subtitle),
-             kit.P(_banner_meta(model), kit.banner_meta)]
-    table = Table([[inner]], colWidths=[kit.width])
-    table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(kit.NAVY)),
-                               ("LINEBELOW", (0, 0), (-1, -1), 4, colors.HexColor(kit.ACCENT)),
-                               ("LEFTPADDING", (0, 0), (-1, -1), 16), ("RIGHTPADDING", (0, 0), (-1, -1), 16),
-                               ("TOPPADDING", (0, 0), (-1, -1), 16), ("BOTTOMPADDING", (0, 0), (-1, -1), 14)]))
-    return table
+    items = _meta_items(model)
+    cols = 3
+    rows, widths = [], [kit.width / cols] * cols
+    for i in range(0, len(items), cols):
+        chunk = items[i:i + cols]
+        rows.append([[kit.P(_e(label.upper()), kit.meta_label), kit.P(_e(value), kit.meta_value)]
+                     for label, value in chunk] + [""] * (cols - len(chunk)))
+    meta = Table(rows, colWidths=widths, hAlign="LEFT")
+    meta.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                              ("RIGHTPADDING", (0, 0), (-1, -1), 8), ("TOPPADDING", (0, 0), (-1, -1), 7),
+                              ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                              ("LINEABOVE", (0, 0), (-1, 0), 0.5, colors.HexColor(RULE))]))
+    return [Spacer(1, 1.3 * cm),
+            kit.P("PERFORMANCE EVALUATION OF DISTRIBUTED EXECUTION", kit.eyebrow),
+            kit.P(_e(title), kit.title),
+            Spacer(1, 11),
+            HRFlowable(width=3.4 * cm, thickness=2.2, color=colors.HexColor(PURPLE), hAlign="LEFT", spaceAfter=0),
+            Spacer(1, 12),
+            kit.P("Execution time, speedup, efficiency, resource usage, task execution and worker distribution. "
+                  "Every value is a stored measurement or is derived from stored values; anything unavailable is "
+                  "marked and explained.", kit.subtitle),
+            Spacer(1, 12), meta, Spacer(1, 10)]
+
+
+def _meta_items(model):
+    """Project metadata as (label, value) pairs: the same facts the one-line banner used to run together."""
+    first, last = model.date_range
+    period = "" if not first else (first if first == last else f"{first} to {last}")
+    items = [("Generated", f"{model.generated_at:%Y-%m-%d %H:%M}"), ("Experiments", f"{len(model.experiments)} experiment(s)")]
+    if model.engines_used:
+        items.append(("Engines", ", ".join(model.engines_used)))
+    if model.modes_used:
+        items.append(("Modes", ", ".join(model.modes_used)))
+    if period:
+        items.append(("Run", period))
+    items.append(("PDF created on", _host_text()))
+    return items
 
 
 def _host_text():
@@ -424,34 +534,31 @@ def _banner_meta(model):
     return _e("  \u00b7  ".join(parts))
 
 
-def _kpi_tiles(kit, model):
-    """Four headline tiles (see ``report_data.headline_kpis``): facts of the stored data, or an explicit N/A."""
+def _key_figures(kit, model):
+    """Headline figures (see ``report_data.headline_kpis``) set as type: a large value, a small label, a quiet note.
+
+    No fills and no frames: only a purple rule above and hairlines between the figures.
+    Every value is a stored fact, or an explicit N/A with its reason.
+    """
     from reportlab.platypus import Table, TableStyle
     colors = kit.colors
     tiles = D.headline_kpis(model)
-    gap = 0.28 * 28.3465
-    tile_w = (kit.width - gap * (len(tiles) - 1)) / len(tiles)
-    row, widths = [], []
-    for i, t in enumerate(tiles):
+    row = []
+    for t in tiles:
         value_style = kit.tile_value
         if t.tone == "na":
-            value_style = kit.tile_value.clone("tile_na", textColor=colors.HexColor("#9aa4b2"))
+            value_style = kit.tile_value.clone("tile_na", textColor=colors.HexColor(NA_GREY))
         elif t.tone == "warn":
-            value_style = kit.tile_value.clone("tile_warn", textColor=colors.HexColor("#b45309"))
+            value_style = kit.tile_value.clone("tile_warn", textColor=colors.HexColor(AMBER))
         row.append([kit.P(_e(t.label.upper()), kit.tile_label), kit.P(_e(t.value), value_style),
                     kit.P(_e(t.sub), kit.tile_sub)])
-        widths.append(tile_w)
-        if i < len(tiles) - 1:
-            row.append("")
-            widths.append(gap)
-    table = Table([row], colWidths=widths)
+    table = Table([row], colWidths=[kit.width / len(tiles)] * len(tiles), hAlign="LEFT")
     style = [("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 8),
-             ("BOTTOMPADDING", (0, 0), (-1, -1), 9), ("LEFTPADDING", (0, 0), (-1, -1), 10),
-             ("RIGHTPADDING", (0, 0), (-1, -1), 6)]
-    for i in range(0, len(row), 2):
-        accent = {"ok": kit.ACCENT, "warn": "#d97706", "na": "#cbd5e1"}[tiles[i // 2].tone]
-        style += [("BACKGROUND", (i, 0), (i, 0), colors.HexColor(kit.TILE)),
-                  ("LINEBEFORE", (i, 0), (i, 0), 3, colors.HexColor(accent))]
+             ("BOTTOMPADDING", (0, 0), (-1, -1), 8), ("LEFTPADDING", (0, 0), (-1, -1), 12),
+             ("RIGHTPADDING", (0, 0), (-1, -1), 8), ("LEFTPADDING", (0, 0), (0, 0), 0),
+             ("LINEABOVE", (0, 0), (-1, 0), 0.9, colors.HexColor(PURPLE))]
+    for i in range(1, len(tiles)):
+        style.append(("LINEBEFORE", (i, 0), (i, 0), 0.4, colors.HexColor(RULE)))
     table.setStyle(TableStyle(style))
     return table
 
@@ -508,8 +615,8 @@ def _overview(kit, model):
                                                                     if r.reps_recorded == 0 else "none")
         exec_cell = D.f_seconds(r.exec_median) if r.exec_median is not None else _na()
         if r.reps_recorded > 1 and r.exec_min is not None:
-            exec_cell += f"<br/><font color='#6b7280'>{D.f_seconds(r.exec_min)} \u2013 {D.f_seconds(r.exec_max)}</font>"
-        size = f"{D.f_int(r.data_size)}<br/><font color='#6b7280'>chunk {chunk}</font>"
+            exec_cell += f"<br/><font color='#4F4A57'>{D.f_seconds(r.exec_min)} \u2013 {D.f_seconds(r.exec_max)}</font>"
+        size = f"{D.f_int(r.data_size)}<br/><font color='#4F4A57'>chunk {chunk}</font>"
         rows.append([_e(r.short_id), _e(r.engine_label), _e(_cfg(r)),
                      size, f"{r.reps_recorded}/{r.reps_configured}", exec_cell, kit.status(r.status)])
     table = kit.table(["Experiment", "Engine", "Mode", "Size / chunk", "Reps", "Exec. time (median)", "Status"], rows,
@@ -532,15 +639,18 @@ def _coverage(kit, model):
     colors = kit.colors
     cols = D.COVERAGE_COLUMNS
     data = [[Paragraph("Experiment", kit.head)] + [Paragraph(c, kit.head_c) for c in cols]]
-    style = [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(kit.NAVY)), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+    style = [("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
              ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-             ("LINEBELOW", (0, 0), (-1, -1), 1.5, colors.white), ("LINEBEFORE", (1, 0), (-1, -1), 1.5, colors.white)]
+             ("LEFTPADDING", (0, 0), (0, -1), 0),
+             ("LINEABOVE", (0, 0), (-1, 0), 0.9, colors.HexColor(PURPLE)),
+             ("LINEBELOW", (0, 0), (-1, 0), 0.5, colors.HexColor(PURPLE)),
+             ("LINEBELOW", (0, 1), (-1, -2), 0.3, colors.HexColor(RULE)),
+             ("LINEBELOW", (0, -1), (-1, -1), 0.9, colors.HexColor(PURPLE))]
     for i, r in enumerate(rows, 1):
         line = [Paragraph(_e(r.short_id), kit.cell)]
         for j, (_col, state) in enumerate(D.coverage_row(r), 1):
-            bg, fg, text = kit.COVER[state]
+            _bg, fg, text = kit.COVER[state]
             line.append(Paragraph(f"<font color='{fg}'><b>{text}</b></font>", kit.cell_c))
-            style.append(("BACKGROUND", (j, i), (j, i), colors.HexColor(bg)))
         data.append(line)
     widths = [4.2 * cm] + [(kit.width - 4.2 * cm) / len(cols)] * len(cols)
     table = Table(data, colWidths=widths, repeatRows=1, hAlign="LEFT")
@@ -565,19 +675,19 @@ def _groups(kit, model):
             cfg = RM.config_label(d["mode"], d["n_workers"], d["scheduling"], d["chunk_size"], True, show_chunk)
             time_cell = D.f_seconds(d["execution_time"])
             if (d.get("repetitions") or 1) > 1:
-                time_cell += f"<br/><font color='#6b7280'>{int(d['repetitions'])} reps</font>"
+                time_cell += f"<br/><font color='#4F4A57'>{int(d['repetitions'])} reps</font>"
             if r.role == "baseline":
                 base, sp, ef = "\u2014", "<i>baseline</i>", "\u2014"
             elif r.role == "compared":
                 s = d["speedup"]
-                base = f"{D.f_seconds(r.baseline_time)}<br/><font color='#6b7280'>{_e(r.baseline_match)}</font>"
+                base = f"{D.f_seconds(r.baseline_time)}<br/><font color='#4F4A57'>{_e(r.baseline_match)}</font>"
                 sp = f"<b>{s:.2f}\u00d7</b>"
                 if s < 1.0:
-                    sp += f"<br/><font color='#b91c1c'>{1 / s:.0f}\u00d7 slower</font>"
+                    sp += f"<br/><font color='#A94438'>{1 / s:.0f}\u00d7 slower</font>"
                 ef = D.f_pct(d["efficiency"], ratio=True)
                 if d["experiment_id"] in startup_ids:
                     end_to_end = True
-                    time_cell += "<br/><font color='#6b7280'>incl. pool start-up</font>"
+                    time_cell += "<br/><font color='#4F4A57'>incl. pool start-up</font>"
             else:
                 base, sp, ef = _na("no baseline"), _na(), _na()
             rows.append([_e(d["short_id"]), _e(cfg), str(int(d["n_workers"])), time_cell, base, sp, ef])
@@ -736,21 +846,21 @@ def _task_execution(kit, model):
         if r.is_sequential:
             startup = _na(NOT_APPLICABLE)
         elif r.timing_includes_startup and r.startup_median is not None:
-            startup = f"{D.f_seconds(r.startup_median)}<br/><font color='#3730a3'>inside exec. time</font>"
+            startup = f"{D.f_seconds(r.startup_median)}<br/><font color='#8966B5'>inside exec. time</font>"
         elif r.startup_median is not None:
-            startup = f"{D.f_seconds(r.startup_median)}<br/><font color='#6b7280'>separate phase</font>"
+            startup = f"{D.f_seconds(r.startup_median)}<br/><font color='#4F4A57'>separate phase</font>"
         elif r.timing_includes_startup:
-            startup = "<font color='#3730a3'>in exec. time</font>"
+            startup = "<font color='#8966B5'>in exec. time</font>"
         else:
             startup = _na()
             startup_notes.setdefault(r.startup_note or "not stored in the experiment record", []).append(r.short_id)
         ts = r.task_stats
-        task_time = (f"{D.f_seconds(ts['mean'])}<br/><font color='#6b7280'>{D.f_seconds(ts['min'])} \u2013 "
+        task_time = (f"{D.f_seconds(ts['mean'])}<br/><font color='#4F4A57'>{D.f_seconds(ts['min'])} \u2013 "
                      f"{D.f_seconds(ts['max'])}</font>") if ts else _na()
         if r.overhead is not None:
             over = D.f_seconds(r.overhead)
             if r.overhead_fraction is not None:
-                over += f"<br/><font color='#6b7280'>{D.f_pct(r.overhead_fraction, ratio=True)} of compute</font>"
+                over += f"<br/><font color='#4F4A57'>{D.f_pct(r.overhead_fraction, ratio=True)} of compute</font>"
         else:
             over = _na(NOT_APPLICABLE if r.is_sequential else NA)
         rows.append([_e(r.short_id), _e(_cfg(r)), tasks, startup, task_time, over])
@@ -827,7 +937,7 @@ def _worker_analysis(kit, model):
         else:
             observed, util, tasks_cell = _na(f"N/A / {D.f_int(r.n_workers)}"), _na(), _na()
         if w.imbalance is not None:
-            imb = f"{w.imbalance:.2f}" + ("" if w.imbalance_status == "derived" else " <font color='#6b7280'>(reported)</font>")
+            imb = f"{w.imbalance:.2f}" + ("" if w.imbalance_status == "derived" else " <font color='#4F4A57'>(reported)</font>")
         elif w.imbalance_status == "not_applicable":
             imb = _na(NOT_APPLICABLE)
         else:
@@ -917,16 +1027,7 @@ def _problems(kit, model):
     events = [r for r in model.experiments if r.fault_events or r.fault_summary]
     if events:
         out.append(kit.P("Fault tolerance indicators", kit.h2))
-        rows = []
-        for r in events:
-            s = r.fault_summary
-
-            def val(key, s=s):
-                return NA if not s or s.get(key) is None else D.f_int(s[key])
-            rows.append([_e(r.short_id), val("retries"), val("recoveries"), val("failures"),
-                         val("workers_lost"), val("recovered_tasks")])
-        out.append(kit.table(["Experiment", "Retries", "Recoveries", "Failures", "Workers lost", "Recovered tasks"],
-                             rows, [4.0, 2.2, 2.6, 2.2, 3.0, 3.4], right=(1, 2, 3, 4, 5)))
+        out += _fault_indicators(kit, events)
         out.append(kit.P("Totals over all repetitions, counted from the event categories (retry / recovery / "
                          "failure). N/A = no fault data stored for that experiment.", kit.note))
     for r in events:
@@ -954,6 +1055,39 @@ def _problems(kit, model):
                              [[_e(a), str(b), _e(c)] for a, b, c in model.excluded], [4.0, 2.0, 11.4], right=(1,)))
         out.append(kit.P("Only clean runs (completed, no failed tasks, no fault injection, valid time) enter a "
                          "comparison, so that a fault-tolerance demo cannot distort a speedup.", kit.note))
+    return out
+
+
+def _fault_indicators(kit, events):
+    """One open block per experiment: its id, then the five indicators as large figures with small labels.
+
+    Hairlines separate the figures; nothing is boxed or filled. Recovery figures turn mauve only when something was
+    actually recovered (a positive result); N/A stays muted and grey. Values are exactly the stored counts.
+    """
+    from reportlab.platypus import KeepTogether, Spacer, Table, TableStyle
+    colors = kit.colors
+    fields = [("Retries", "retries", PURPLE), ("Recoveries", "recoveries", OK_TXT), ("Failures", "failures", PURPLE),
+              ("Workers lost", "workers_lost", PURPLE), ("Recovered tasks", "recovered_tasks", OK_TXT)]
+    out = []
+    for r in events:
+        s = r.fault_summary
+        cells = []
+        for label, key, tone in fields:
+            raw = None if not s else s.get(key)
+            text = NA if raw is None else D.f_int(raw)
+            recovered = tone == OK_TXT and isinstance(raw, (int, float)) and raw > 0
+            color = NA_GREY if raw is None else (RECOVERY if recovered else PURPLE)
+            value = kit.tile_value.clone(f"fi_{key}_{id(r) % 9973}", textColor=colors.HexColor(color), fontSize=21,
+                                         leading=25)
+            cells.append([kit.P(text, value), kit.P(_e(label), kit.tile_sub)])
+        table = Table([cells], colWidths=[kit.width / len(fields)] * len(fields), hAlign="LEFT")
+        style = [("VALIGN", (0, 0), (-1, -1), "BOTTOM"), ("LEFTPADDING", (0, 0), (-1, -1), 12),
+                 ("RIGHTPADDING", (0, 0), (-1, -1), 6), ("LEFTPADDING", (0, 0), (0, 0), 0),
+                 ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]
+        for i in range(1, len(fields)):
+            style.append(("LINEBEFORE", (i, 0), (i, 0), 0.4, colors.HexColor(RULE)))
+        table.setStyle(TableStyle(style))
+        out.append(KeepTogether([kit.P(f"<b>{_e(r.short_id)}</b>", kit.small), Spacer(1, 3), table, Spacer(1, 4)]))
     return out
 
 
@@ -1060,30 +1194,33 @@ def _appendix(kit, h1, model):
                            "estimate. <b>\u2014</b>: does not apply (a sequential run has no pool, one worker, no "
                            "imbalance)."),
     ]
-    rows = [[Paragraph(f"<b>{_e(k)}</b>", kit.cell), Paragraph(v, kit.cell)] for k, v in glossary]
+    rows = [[Paragraph(f"<font color='{PURPLE}'><b>{_e(k)}</b></font>", kit.cell), Paragraph(v, kit.cell)]
+            for k, v in glossary]
     gloss = Table(rows, colWidths=[3.3 * cm, kit.width - 3.3 * cm], hAlign="LEFT")
-    gloss.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 3.5),
-                               ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5), ("LEFTPADDING", (0, 0), (-1, -1), 4),
-                               ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-                               ("LINEBELOW", (0, 0), (-1, -1), 0.4, colors.HexColor(kit.RULE)),
-                               ("LINEABOVE", (0, 0), (-1, 0), 0.4, colors.HexColor(kit.RULE))]))
+    gloss.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 2.6),
+                               ("BOTTOMPADDING", (0, 0), (-1, -1), 2.6), ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                               ("RIGHTPADDING", (0, 0), (-1, -1), 4), ("LEFTPADDING", (0, 0), (0, -1), 0),
+                               ("LINEBELOW", (0, 0), (-1, -1), 0.3, colors.HexColor(RULE)),
+                               ("LINEABOVE", (0, 0), (-1, 0), 0.9, colors.HexColor(PURPLE))]))
 
-    states = {"yes": ("#dcfce7", "#166534", "Recorded"), "est.": ("#dcfce7", "#166534", "Estimate"),
-              "in time": ("#e0e7ff", "#3730a3", "In exec. time"), "no": ("#fef3c7", "#92400e", "Not recorded"),
-              "-": ("#eef1f5", "#6b7280", "\u2014")}
+    states = {"yes": (None, OK_TXT, "Recorded"), "est.": (None, OK_TXT, "Estimate"),
+              "in time": (None, MAUVE_TXT, "In exec. time"), "no": (None, AMBER, "Not recorded"),
+              "-": (None, MUTED, "\u2014")}
     head = [Paragraph("Engine \u00b7 mode", kit.head)] + [Paragraph(c, kit.head_c) for c in D.SUPPORT_COLUMNS]
-    data, style = [head], [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(kit.NAVY)), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                           ("TOPPADDING", (0, 0), (-1, -1), 3.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
-                           ("LINEBELOW", (0, 0), (-1, -1), 1.5, colors.white),
-                           ("LINEBEFORE", (1, 0), (-1, -1), 1.5, colors.white)]
+    data, style = [head], [("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                           ("TOPPADDING", (0, 0), (-1, -1), 2.4), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.4),
+                           ("LEFTPADDING", (0, 0), (0, -1), 0),
+                           ("LINEABOVE", (0, 0), (-1, 0), 0.9, colors.HexColor(PURPLE)),
+                           ("LINEBELOW", (0, 0), (-1, 0), 0.5, colors.HexColor(PURPLE)),
+                           ("LINEBELOW", (0, 1), (-1, -2), 0.3, colors.HexColor(RULE)),
+                           ("LINEBELOW", (0, -1), (-1, -1), 0.9, colors.HexColor(PURPLE))]
     for i, (name, cells) in enumerate(D.SUPPORT_MATRIX, 1):
         line = [Paragraph(_e(name), kit.cell)]
         for j, value in enumerate(cells, 1):
             key = value.split(" (")[0]
-            bg, fg, text = states.get(key, states["no"])
+            _bg, fg, text = states.get(key, states["no"])
             extra = f" ({_e(value.split(' (', 1)[1])}" if " (" in value else ""
             line.append(Paragraph(f"<font color='{fg}'><b>{text}</b>{extra}</font>", kit.cell_c))
-            style.append(("BACKGROUND", (j, i), (j, i), colors.HexColor(bg)))
         data.append(line)
     first = 5.4 * cm
     support = Table(data, colWidths=[first] + [(kit.width - first) / len(D.SUPPORT_COLUMNS)] * len(D.SUPPORT_COLUMNS),
