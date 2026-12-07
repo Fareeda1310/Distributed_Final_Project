@@ -172,8 +172,10 @@ def run_fault_tolerance(cfg, progress_cb=None, stop_event=None):
     cluster, client = create_cluster(n_workers=cfg.n_workers)
     startup_time = time.perf_counter() - t_start      # cluster start-up, measured outside the engine's own timer
     try:
-        runner = FaultTolerantRunner(client, max_retries=p.get("max_retries", 3),
-                                     timeout=p.get("timeout", 60))
+        from fault_tolerance import RetryPolicy
+        # retry_base_delay (default 0.0 = immediate retry, as before) switches the exponential back-off on
+        policy = RetryPolicy(max_retries=p.get("max_retries", 3), base_delay=p.get("retry_base_delay", 0.0))
+        runner = FaultTolerantRunner(client, retry_policy=policy, timeout=p.get("timeout", 60))
         report = runner.run(slow_square, list(range(cfg.data_size)), scheduling=cfg.scheduling,
                             kill_worker_after=p.get("kill_worker_after"),
                             fail_tasks={int(k): v for k, v in p.get("fail_tasks", {}).items()},
@@ -197,7 +199,8 @@ def run_fault_tolerance(cfg, progress_cb=None, stop_event=None):
         task_times=[r["task_time"] for r in report["task_records"]],
         lost_tasks=report["lost_tasks"], retried_tasks=report["retried_tasks"],
         worker_failures=report["worker_failures"], status=report["status"],
-        fault_injected=bool(p.get("kill_worker_after") is not None or p.get("fail_tasks")), **worker_fields)
+        fault_injected=bool(p.get("kill_worker_after") is not None or p.get("fail_tasks")),
+        event_counts=dict(report.get("event_counts") or {}), **worker_fields)
     out = {"record": record, "status": report["status"], "fault_events": report["events"],
            "summary": _safe_summary(_fault_summary, report)}
     if report["status"] == "failed":
@@ -227,6 +230,8 @@ def run_kmeans(cfg, progress_cb=None, stop_event=None):
     """data_size = number of points (synthetic investors, standardized).
 
     params (all optional): n_clusters (5), max_iterations (100), tolerance (1e-4).
+    Distributed mode only (Phase 3 / P3): kill_worker_after (seconds; kills one worker during the fit),
+    max_retries (3) and retry_base_delay (0.0 = immediate) for the recovery of lost chunks.
     ``cfg.seed`` seeds BOTH the synthetic dataset and the initial centroids, so every mode of
     the same configuration starts from identical data and centroids. K-Means has no scheduling
     option, so ``cfg.scheduling`` is ignored and not recorded.
@@ -246,6 +251,9 @@ def run_kmeans(cfg, progress_cb=None, stop_event=None):
     n_clusters = p.get("n_clusters", KMEANS_DEFAULTS["n_clusters"])
     max_iterations = p.get("max_iterations", KMEANS_DEFAULTS["max_iterations"])
     tolerance = p.get("tolerance", KMEANS_DEFAULTS["tolerance"])
+    kill_after = p.get("kill_worker_after")
+    if kill_after is not None and cfg.mode != "distributed":
+        raise ValueError("kill_worker_after needs the distributed mode (only Dask workers can be killed)")
 
     # Data and initial centroids are prepared BEFORE timing starts: only the fit is measured.
     t_data = time.perf_counter()
@@ -263,8 +271,12 @@ def run_kmeans(cfg, progress_cb=None, stop_event=None):
                                                   cfg.chunk_size, max_iterations, tolerance)
     elif cfg.mode == "distributed":
         from kmeans_engine.dask_engine import run_dask_kmeans
+        _ensure_fault_tolerance_importable()
+        from fault_tolerance import RetryPolicy
+        policy = RetryPolicy(max_retries=p.get("max_retries", 3), base_delay=p.get("retry_base_delay", 0.0))
         call = lambda: run_dask_kmeans(data, centroids, cfg.n_workers,                        # noqa: E731
-                                       cfg.chunk_size, max_iterations, tolerance)
+                                       cfg.chunk_size, max_iterations, tolerance,
+                                       retry_policy=policy, kill_worker_after=kill_after)
     else:
         raise ValueError(f"unknown mode {cfg.mode!r}")
 
@@ -272,6 +284,10 @@ def run_kmeans(cfg, progress_cb=None, stop_event=None):
 
     # per-task / per-worker / overhead / CPU / memory figures the engine measured (same helper as record_from_kmeans)
     tasks_done, measured_fields = kmeans_measurements(run, perf)
+    # A run that lost a worker (injected or not) is not a clean measurement: fault_injected keeps it out of the
+    # speedup comparison, exactly like the fault-tolerance engine. The recovery time is reported separately.
+    counts = getattr(run, "fault_counts", None) or {}
+    faulted = bool(getattr(run, "fault_injected", False) or getattr(run, "recovered", False))
     record = make_record(
         "kmeans", cfg.mode, run.n_workers, cfg.data_size, run.execution_time,
         experiment=cfg.name, chunk_size=run.chunk_size, n_tasks=run.n_chunks,
@@ -285,11 +301,14 @@ def run_kmeans(cfg, progress_cb=None, stop_event=None):
         transfer_time=float(run.transfer_time), kmeans_mode=run.mode,
         dataset_checksum=run.dataset_checksum, initialization_checksum=run.initialization_checksum,
         inertia_history=[float(v) for v in run.inertia_history],
+        fault_injected=faulted, retried_tasks=counts.get("retry", 0),
+        recovered=bool(getattr(run, "recovered", False)),
+        recovery_time=float(getattr(run, "recovery_time", 0.0)), recovery_rounds=int(getattr(run, "recovery_rounds", 0)),
     )
     if progress_cb is not None:        # the engines have no progress hook: report completion once
         progress_cb({"completed_tasks": run.n_chunks, "failed_tasks": 0, "progress": 1.0,
                      "elapsed": run.execution_time})
-    return {"record": record, "status": "completed", "fault_events": [],
+    return {"record": record, "status": "completed", "fault_events": list(getattr(run, "fault_events", []) or []),
             "summary": _safe_summary(_kmeans_summary, run, cfg)}
 
 
@@ -304,7 +323,10 @@ def _kmeans_summary(run, cfg):
             "centroids": np.asarray(run.centroids, dtype=float).tolist(),
             "max_iterations": int(run.max_iterations), "tolerance": float(run.tolerance),
             "seed": cfg.seed, "dataset_checksum": run.dataset_checksum,
-            "initialization_checksum": run.initialization_checksum}
+            "initialization_checksum": run.initialization_checksum,
+            "recovered": bool(getattr(run, "recovered", False)),
+            "recovery_time": float(getattr(run, "recovery_time", 0.0)),
+            "fault_counts": dict(getattr(run, "fault_counts", {}) or {})}
 
 
 ENGINES = {

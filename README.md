@@ -252,6 +252,64 @@ On small workloads the cost of starting processes and moving data is larger than
 5. Open a Pull Request on GitHub; at least one teammate reviews and merges it.
 6. Do not commit large generated datasets, virtual environments or result dumps. The Python `.gitignore` already covers common cases.
 
+## Fault Tolerance, Retry and Events (Phase 3)
+
+### Running on Windows
+
+```bat
+python -m venv venv
+venv\Scripts\activate
+pip install -r requirements.txt
+python -m gui.main                          :: start the GUI
+python -m pytest -v                         :: all tests
+python -m pytest -m "not slow" -v           :: skip the slow real worker-kill tests
+```
+
+### Retry, back-off and error classes
+
+`fault_tolerance.RetryPolicy(max_retries, base_delay, factor, max_delay, jitter)` waits
+`min(max_delay, base_delay * factor**(attempt-1)) + jitter` seconds before retry number `attempt`.
+The default `base_delay=0` retries immediately (the old behaviour); the Experiment Manager passes it as the
+parameter `retry_base_delay`. `classify_error` sorts every failure into a class:
+
+| Class | Examples | Retried? |
+|---|---|---|
+| `transient` | KilledWorker, CommClosedError, OSError, TimeoutError | yes |
+| `injected` | InjectedFailure (test harness) | yes |
+| `unknown` | anything not listed | yes (the safe choice) |
+| `permanent` | ValueError, TypeError, ZeroDivisionError, KeyError | no, `task_gave_up` at once (`reason=permanent_error`) |
+
+### Event categories
+
+Every event keeps its name and `time` and has two extra fields, `category` and `schema` (=1).
+
+| Category | Events |
+|---|---|
+| `injection` | `worker_killed`, `kill_skipped` |
+| `detection` | `worker_lost`, `worker_joined` |
+| `failure` | `task_failed`, `task_gave_up`, `timeout`, `fault_injection_error` |
+| `retry` | `task_rescheduled` |
+| `recovery` | `recovery_summary` |
+| `control` | `cancelled` (user action) |
+
+The Experiment Manager keeps the events of **every repetition** (tagged `repetition`, at most 500 per experiment,
+`events_truncated` says how many were cut) and stores `fault_summary` (retries, recoveries, failures, workers_lost,
+recovered_tasks, `by_repetition`). The CSV has the columns `retries`, `recoveries`, `failures`; both PDF reports
+have a "Fault tolerance indicators" table (N/A = not stored).
+
+### Known limitations
+
+- **Static scheduling does not recover**: a task pinned to a dead worker is reported as lost after `timeout`. Retry
+  of failed tasks works with dynamic scheduling only.
+- **Monte Carlo** has its own worker-kill and recovery path (not `FaultTolerantRunner`); it only shares the event schema.
+- **K-Means recovery** re-scatters the lost chunks from the driver; the recovery time is reported separately
+  (`recovery_time`) and such runs are left out of speedup comparisons.
+- **Windows**: there is no `SIGKILL`, so a worker is stopped with `SIGTERM`. It is tested on Linux by simulating the
+  missing `SIGKILL`, not yet on a real Windows machine.
+- **CPU figures are system-wide**: a killed worker and its replacement affect them; do not read CPU values of a run with faults as clean.
+- The driver or the Dask scheduler dying cannot be recovered; the run must be restarted.
+- Real worker-kill tests start real clusters and are slow on one core (`@pytest.mark.slow`).
+
 ## Course Context
 
 Final project for the Distributed Computing course. Programming language: Python. Team size: 7.

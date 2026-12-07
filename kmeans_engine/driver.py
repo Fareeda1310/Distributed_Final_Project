@@ -44,6 +44,17 @@ class KMeansRun:
     task_records: list = field(default_factory=list)
     dispatch_wall_seconds: float = None
     non_compute_seconds: float = None
+    # Fault recovery (Phase 3 / P3), Dask only. ``execution_time`` still contains the recovery (it is real elapsed
+    # time); ``recovery_time`` says how much of it was spent recovering, so it is never hidden.
+    #   fault_injected - a worker kill was injected into this run (kill_worker_after)
+    #   recovered      - at least one failure happened and the run still finished with the full result
+    #   fault_events   - P1 event dicts (``category``: injection / failure / retry / recovery / detection)
+    fault_injected: bool = False
+    recovered: bool = False
+    recovery_time: float = 0.0
+    recovery_rounds: int = 0
+    fault_events: list = field(default_factory=list)
+    fault_counts: dict = field(default_factory=dict)
 
 
 def fit_kmeans(initial_centroids, collect_statistics, max_iterations, tolerance):
@@ -89,7 +100,7 @@ def fit_kmeans(initial_centroids, collect_statistics, max_iterations, tolerance)
 
 
 def package_run(mode, outcome, data, initial_centroids, execution_time, startup_time,
-                n_workers, n_chunks, chunk_size, max_iterations, tolerance, transfer_time=0.0, task_log=None):
+                n_workers, n_chunks, chunk_size, max_iterations, tolerance, transfer_time=0.0, task_log=None, fault_tracker=None):
     return KMeansRun(
         mode=mode,
         centroids=outcome["centroids"],
@@ -117,4 +128,10 @@ def package_run(mode, outcome, data, initial_centroids, execution_time, startup_
         task_records=list(task_log.records) if task_log is not None else [],
         dispatch_wall_seconds=task_log.wall_seconds if task_log is not None else None,
         non_compute_seconds=task_log.non_compute_seconds if task_log is not None else None,
+        fault_injected=bool(fault_tracker.injected) if fault_tracker is not None else False,
+        recovered=bool(fault_tracker.recovered) if fault_tracker is not None else False,
+        recovery_time=float(fault_tracker.recovery_seconds) if fault_tracker is not None else 0.0,
+        recovery_rounds=int(fault_tracker.recovery_rounds) if fault_tracker is not None else 0,
+        fault_events=list(fault_tracker.events) if fault_tracker is not None else [],
+        fault_counts=dict(fault_tracker.counts) if fault_tracker is not None else {},
     )

@@ -20,3 +20,8 @@ def busy_work(n):
     for i in range(int(n)):
         total += i * i
     return total
+
+
+def raises_value_error(x):
+    """Permanent error: a bug in the task data, retrying cannot help."""
+    raise ValueError(f"bad task data: {x}")

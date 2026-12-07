@@ -14,6 +14,7 @@ report = FaultTolerantRunner(client, max_retries=3).run(func, tasks, kill_worker
 | `kill_worker_after` | kill one worker process N seconds after start (simulated failure) |
 | `fail_tasks={id: n}` | task `id` raises an error on its first `n` attempts (simulated task failure) |
 | `max_retries` | extra attempts for a failed task |
+| `retry_policy` | `RetryPolicy(max_retries, base_delay, factor, max_delay, jitter)`: exponential back-off (default: immediate retry). Permanent errors (ValueError, TypeError...) are never retried |
 | `timeout` | stop waiting after N seconds; unfinished tasks are reported as *lost* |
 | `progress_cb`, `stop_event` | live progress for the GUI, and the Stop button |
 
@@ -54,7 +55,7 @@ before execution.
 
 `status` (`completed` / `partial` / `failed` / `cancelled`), `completed_tasks`, `failed_tasks`, `lost_tasks`,
 `failed_attempts`, `retried_tasks`, `worker_failures`, `recovered_task_ids`, `failed_task_ids`, `lost_task_ids`,
-`events` (list of `{event, time, ...}` for the GUI), `task_records` (worker and time of every task), `results`.
+`event_counts` (events per category: injection / detection / failure / retry / recovery / control), `events` (list of `{event, time, category, schema, ...}` for the GUI), `task_records` (worker and time of every task), `results`.
 
 ## Using it from another engine (e.g. K-Means)
 
