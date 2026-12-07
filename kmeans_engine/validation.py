@@ -69,7 +69,9 @@ def validation_fields(baseline, run):
     return {name: comparison[name] for name in VALIDATION_FIELDS}
 
 
-def build_validation_table(runs, parallel_modes=("multiprocessing", "dask")):
+def build_validation_table(runs, parallel_modes=("multiprocessing", "dask"), sklearn_reference=None):
+    """Requirement-by-requirement table. If ``sklearn_reference`` (a ``sklearn_reference.SklearnReferenceRun``
+    made from the same data and initial centroids) is given, requirement 7 checks every mode against it."""
     available = {mode: run for mode, run in runs.items() if run is not None}
     missing_modes = [mode for mode in ("sequential", *parallel_modes) if mode not in available]
     if "sequential" not in available:
@@ -135,4 +137,7 @@ def build_validation_table(runs, parallel_modes=("multiprocessing", "dask")):
                 },
             ]
         )
+    if sklearn_reference is not None:
+        from .sklearn_reference import sklearn_validation_rows      # lazy: avoids a circular import
+        rows += sklearn_validation_rows(sklearn_reference, runs)
     return pd.DataFrame(rows)

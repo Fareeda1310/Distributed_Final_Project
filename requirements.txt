@@ -7,3 +7,6 @@ pytest
 threadpoolctl==3.7.0
 scikit-learn
 reportlab
+scipy
+networkx>=3.0
+customtkinter>=5.2
