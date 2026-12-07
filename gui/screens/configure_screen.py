@@ -166,8 +166,8 @@ class ConfigureScreen(BaseScreen):
         for c in (0, 1):
             grid.grid_columnconfigure(c, weight=1, uniform="p")
         self.workers_field = LabeledEntry(grid, "Number of workers", "", on_change=self._on_change)
-        self.chunk_field = LabeledEntry(grid, "Chunk size", "", placeholder="auto", on_change=self._on_change)
-        self.rep_field = LabeledEntry(grid, "Repetitions", "1", on_change=self._on_change)
+        self.chunk_field = LabeledEntry(grid, "Chunk size", "", placeholder="auto (same for all modes)", on_change=self._on_change)
+        self.rep_field = LabeledEntry(grid, "Repetitions", "3", on_change=self._on_change)
         self.seed_field = LabeledEntry(grid, "Random seed", "42", on_change=self._on_change)
         for i, f in enumerate((self.workers_field, self.chunk_field, self.rep_field, self.seed_field)):
             f.grid(row=i // 2, column=i % 2, sticky="ew", padx=(0, S.PAD_S) if i % 2 == 0 else (S.PAD_S, 0))
@@ -283,7 +283,7 @@ class ConfigureScreen(BaseScreen):
         # generic params
         self.workers_field.set(str(min(4, os.cpu_count() or 1)))
         self.chunk_field.set("")
-        self.rep_field.set("1")
+        self.rep_field.set("3")
         self.seed_field.set("42")
         self.name_field.set("")
         self.sched_var.set("dynamic")

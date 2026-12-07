@@ -1036,15 +1036,12 @@ def compare_results(results):
             effective_workers = min(
                 max(row["n_workers"], 1),
                 max(row["n_chunks"], 1)
-)
+            )
 
             if r["config"]["mode"] == "sequential":
-              row["efficiency"] = 1.0
-            elif effective_workers < 2:
-              row["efficiency"] = float("nan")
-              
+                row["efficiency"] = 1.0
             else:
-              row["efficiency"] = row["speedup"] / effective_workers
+                row["efficiency"] = row["speedup"] / max(row["n_workers"], 1)
 
             row["effective_workers"] = effective_workers
 

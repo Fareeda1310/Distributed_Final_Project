@@ -33,6 +33,7 @@ from experiment_manager import ExperimentConfig, ExperimentManager  # noqa: E402
 from experiment_manager import runners as _runners  # noqa: E402
 
 MODES = ("sequential", "multiprocessing", "distributed")
+MIN_RECOMMENDED_REPETITIONS = 3     # P8
 MODE_LABELS = {"sequential": "Sequential", "multiprocessing": "Multiprocessing",
                "distributed": "Distributed (Dask)"}
 SCHEDULING = ("dynamic", "static")
@@ -414,6 +415,15 @@ class ExperimentManagerAdapter:
             warnings.append("10M+ simulations in Sequential mode can take several minutes.")
         if engine_key == "graph" and data_size >= 100_000:
             warnings.append("Large graphs use a lot of memory, especially with several workers.")
+        if repetitions < MIN_RECOMMENDED_REPETITIONS:
+            warnings.append(f"Only {repetitions} repetition(s): use at least {MIN_RECOMMENDED_REPETITIONS} so the "
+                            "median / min-max of the execution time is meaningful.")
+        if engine_key == "kmeans" and chunk_size is None:
+            # P8: the same chunk size in every mode, otherwise speedup compares different work splits
+            chunk_size = _runners.default_kmeans_chunk_size(data_size)
+            warnings.append(f"Chunk size left blank: {chunk_size:,} is used for every mode. For a fair speedup "
+                            "comparison run Sequential, Multiprocessing and Distributed with the same chunk size "
+                            "and the same repetitions.")
         if repetitions > 1 and engine_key == "graph" and mode != "sequential":
             warnings.append("Each repetition restarts the worker pool/cluster.")
 

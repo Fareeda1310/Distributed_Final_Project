@@ -225,6 +225,19 @@ def _fault_summary(report, max_ids=50):
 # ------------------------------------------------------------------ K-Means (Member 1)
 KMEANS_DEFAULTS = {"n_clusters": 5, "max_iterations": 100, "tolerance": 1e-4}
 
+# P8: when no chunk size is given, EVERY mode must use the same one. The engines' own defaults differ (sequential =
+# the whole data set, parallel = data_size / n_workers), which made sequential / multiprocessing / Dask runs of the
+# "same" experiment use different chunk sizes (e.g. 100,000 / 20,000 / 33,334) and broke the speedup comparison.
+KMEANS_DEFAULT_CHUNKS = 20
+KMEANS_MIN_CHUNK = 1_000
+
+
+def default_kmeans_chunk_size(data_size):
+    """Mode- and worker-independent default chunk size: about ``KMEANS_DEFAULT_CHUNKS`` chunks, never below
+    ``KMEANS_MIN_CHUNK`` points and never above the data size."""
+    data_size = int(data_size)
+    return max(1, min(data_size, max(KMEANS_MIN_CHUNK, -(-data_size // KMEANS_DEFAULT_CHUNKS))))
+
 
 def run_kmeans(cfg, progress_cb=None, stop_event=None):
     """data_size = number of points (synthetic investors, standardized).
@@ -248,6 +261,8 @@ def run_kmeans(cfg, progress_cb=None, stop_event=None):
         return {"record": None, "status": "cancelled", "fault_events": []}
 
     p = cfg.params
+    if cfg.chunk_size is None:                      # P8: same chunk size in every mode
+        cfg.chunk_size = default_kmeans_chunk_size(cfg.data_size)
     n_clusters = p.get("n_clusters", KMEANS_DEFAULTS["n_clusters"])
     max_iterations = p.get("max_iterations", KMEANS_DEFAULTS["max_iterations"])
     tolerance = p.get("tolerance", KMEANS_DEFAULTS["tolerance"])

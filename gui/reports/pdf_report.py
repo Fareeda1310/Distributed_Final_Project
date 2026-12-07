@@ -1124,14 +1124,40 @@ def _insights(kit, model):
                          f"({D.f_pct(worst_eff.data['efficiency'], ratio=True)} at "
                          f"{RM.config_label(worst_eff.data['mode'], worst_eff.data['n_workers'], None, None, True, False)}), "
                          f"meaning less than half of the added workers' capacity is converted into useful speedup.")
+    
     for g in model.groups:
         for rr in g.rows:
             e = D.end_to_end(model, rr)
-            if e and e["speedup"] < 1.0:
-                items.append(f"For <b>{_e(g.label)}</b>, <b>{_e(rr.data['short_id'])}"
-                             f"</b> is faster only in its compute phase: counting its separately recorded start-up "
-                             f"({D.f_seconds(e['startup'])}) the end-to-end time is {D.f_seconds(e['time'])}, an "
-                             f"end-to-end speedup of {e['speedup']:.2f}\u00d7 (below 1\u00d7).")
+
+            if not e or e["speedup"] >= 1.0:
+                continue
+
+            compute_speedup = rr.data["speedup"]
+
+            if compute_speedup > 1.0:
+                conclusion = (
+                    "is faster during its compute phase, but its "
+                    "start-up overhead removes that advantage"
+                )
+            elif compute_speedup < 1.0:
+                conclusion = (
+                    "is slower than the sequential baseline in both "
+                    "its compute phase and end-to-end execution"
+                )
+            else:
+                conclusion = (
+                    "shows no compute-phase speedup, and its "
+                    "end-to-end execution is slower"
+                )
+
+            items.append(
+                f"For <b>{_e(g.label)}</b>, "
+                f"<b>{_e(rr.data['short_id'])}</b> {conclusion}: "
+                f"start-up time = {D.f_seconds(e['startup'])}, "
+                f"end-to-end time = {D.f_seconds(e['time'])}, "
+                f"end-to-end speedup = {e['speedup']:.2f}×."
+            )
+
     parallel = [r for r in model.experiments if not r.is_sequential and r.reps_recorded]
     with_mem = [r for r in parallel if r.memory_increase_mb is not None]
     if with_mem:

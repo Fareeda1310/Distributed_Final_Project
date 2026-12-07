@@ -120,7 +120,8 @@ def test_kmeans_sequential_record(manager):
     assert exp["status"] == "completed" and exp["error"] is None
     r = exp["records"][0]
     assert r["engine"] == "kmeans" and r["mode"] == "sequential" and r["n_workers"] == 1
-    assert r["data_size"] == 2_000 and r["chunk_size"] == 2_000 and r["n_tasks"] == 1
+    # P8: a blank chunk size is resolved to the same mode-independent default (1,000 for 2,000 points)
+    assert r["data_size"] == 2_000 and r["chunk_size"] == 1_000 and r["n_tasks"] == 2
     assert r["execution_time"] > 0
     extra = r["extra"]
     assert extra["n_clusters"] == 3 and extra["converged"] is True and extra["iterations"] >= 1

@@ -376,18 +376,26 @@ def _startup_inside_execution(records, mode, record_engine):
 
 
 def _startup(records, mode, record_engine):
-    """(median startup, note). Sequential start-up is 0 by the timing contract (not a measurement)."""
+    """Return startup time using the correct aggregation for each execution model."""
     values = [r.get("startup_time") for r in records]
-    value = _median(values)
-    if value is not None:
-        return value, ""
+    values = RM.finite(values)
+
     if mode == "sequential":
         return None, "not applicable (sequential)"
-    if _is_legacy(records):
-        return None, LEGACY_NOTE
-    if str(record_engine).startswith("graph_") and mode == "multiprocessing":
-        return None, "the graph multiprocessing engine creates its pool inside the timed region and does not report it"
-    return None, "not stored in the experiment record"
+
+    if not values:
+        if _is_legacy(records):
+            return None, LEGACY_NOTE
+        if str(record_engine).startswith("graph_") and mode == "multiprocessing":
+            return None, "the graph multiprocessing engine creates its pool inside the timed region and does not report it"
+        return None, "not stored in the experiment record"
+
+    # Dask reuses the same cluster across repetitions.
+    # Only the first repetition includes cluster startup.
+    if record_engine == "kmeans" and mode == "distributed":
+        return float(sum(values)), ""
+
+    return _median(values), ""
 
 
 def _overhead(records, mode, record_engine):
