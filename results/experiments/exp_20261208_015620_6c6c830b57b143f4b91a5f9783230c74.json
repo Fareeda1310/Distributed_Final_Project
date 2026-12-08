@@ -1,0 +1,358 @@
+{
+  "schema_version": 2,
+  "id": "exp_20261208_015620_6c6c830b57b143f4b91a5f9783230c74",
+  "name": "exp_20261208_015620_6c6c830b57b143f4b91a5f9783230c74",
+  "created_at": "2026-12-08T01:56:20.624203",
+  "config": {
+    "engine": "monte_carlo",
+    "mode": "sequential",
+    "data_size": 100000,
+    "n_workers": 1,
+    "chunk_size": null,
+    "scheduling": "dynamic",
+    "repetitions": 3,
+    "seed": 42,
+    "algorithm": null,
+    "params": {},
+    "name": ""
+  },
+  "status": "completed",
+  "error": null,
+  "records": [
+    {
+      "engine": "monte_carlo",
+      "experiment": "exp_20261208_015620_6c6c830b57b143f4b91a5f9783230c74",
+      "mode": "sequential",
+      "scheduling": "dynamic",
+      "n_workers": 1,
+      "data_size": 100000,
+      "chunk_size": 10000,
+      "n_tasks": 10,
+      "status": "completed",
+      "fault_injected": false,
+      "execution_time": 0.44333570008166134,
+      "startup_time": 0.0,
+      "total_time": 0.44333570008166134,
+      "data_load_time": null,
+      "avg_cpu_percent": 25.375,
+      "peak_cpu_percent": 35.4,
+      "cpu_seconds": null,
+      "cores_used": null,
+      "peak_memory_mb": 114.83984375,
+      "memory_increase_mb": 5.0390625,
+      "memory_limit_mb": null,
+      "memory_peak_ratio": null,
+      "completed_tasks": 10,
+      "failed_tasks": 0,
+      "communication_overhead": 0.0,
+      "overhead_fraction": 0.0,
+      "load_imbalance": 1.0,
+      "avg_task_time": 0.027943350013811142,
+      "min_task_time": 0.018871600041165948,
+      "max_task_time": 0.05129170010332018,
+      "task_times": [
+        0.03337760001886636,
+        0.02166710002347827,
+        0.020018500043079257,
+        0.020487000001594424,
+        0.049062199890613556,
+        0.02100609999615699,
+        0.023135800031013787,
+        0.02051589998882264,
+        0.018871600041165948,
+        0.05129170010332018
+      ],
+      "worker_busy": {
+        "pid-23452": 0.2794335001381114
+      },
+      "worker_utilization": {
+        "pid-23452": 0.6417753966531573
+      },
+      "task_records": null,
+      "extra": {
+        "measurement_schema": 2,
+        "worker_task_counts": {
+          "pid-23452": 10
+        }
+      }
+    },
+    {
+      "engine": "monte_carlo",
+      "experiment": "exp_20261208_015620_6c6c830b57b143f4b91a5f9783230c74",
+      "mode": "sequential",
+      "scheduling": "dynamic",
+      "n_workers": 1,
+      "data_size": 100000,
+      "chunk_size": 10000,
+      "n_tasks": 10,
+      "status": "completed",
+      "fault_injected": false,
+      "execution_time": 0.31072109984233975,
+      "startup_time": 0.0,
+      "total_time": 0.31072109984233975,
+      "data_load_time": null,
+      "avg_cpu_percent": 16.733333333333334,
+      "peak_cpu_percent": 28.0,
+      "cpu_seconds": null,
+      "cores_used": null,
+      "peak_memory_mb": 115.546875,
+      "memory_increase_mb": 4.83984375,
+      "memory_limit_mb": null,
+      "memory_peak_ratio": null,
+      "completed_tasks": 10,
+      "failed_tasks": 0,
+      "communication_overhead": 0.0,
+      "overhead_fraction": 0.0,
+      "load_imbalance": 1.0,
+      "avg_task_time": 0.029628310003317893,
+      "min_task_time": 0.01943410001695156,
+      "max_task_time": 0.0736868999665603,
+      "task_times": [
+        0.02262089995201677,
+        0.02197520004119724,
+        0.022928700083866715,
+        0.021224400028586388,
+        0.053396299947053194,
+        0.020650300080887973,
+        0.01965509995352477,
+        0.02071119996253401,
+        0.01943410001695156,
+        0.0736868999665603
+      ],
+      "worker_busy": {
+        "pid-23452": 0.2962831000331789
+      },
+      "worker_utilization": {
+        "pid-23452": 0.9600483067038252
+      },
+      "task_records": null,
+      "extra": {
+        "measurement_schema": 2,
+        "worker_task_counts": {
+          "pid-23452": 10
+        }
+      }
+    },
+    {
+      "engine": "monte_carlo",
+      "experiment": "exp_20261208_015620_6c6c830b57b143f4b91a5f9783230c74",
+      "mode": "sequential",
+      "scheduling": "dynamic",
+      "n_workers": 1,
+      "data_size": 100000,
+      "chunk_size": 10000,
+      "n_tasks": 10,
+      "status": "completed",
+      "fault_injected": false,
+      "execution_time": 0.30040840001311153,
+      "startup_time": 0.0,
+      "total_time": 0.30040840001311153,
+      "data_load_time": null,
+      "avg_cpu_percent": 19.333333333333332,
+      "peak_cpu_percent": 29.2,
+      "cpu_seconds": null,
+      "cores_used": null,
+      "peak_memory_mb": 115.85546875,
+      "memory_increase_mb": 4.6015625,
+      "memory_limit_mb": null,
+      "memory_peak_ratio": null,
+      "completed_tasks": 10,
+      "failed_tasks": 0,
+      "communication_overhead": 0.0,
+      "overhead_fraction": 0.0,
+      "load_imbalance": 1.0,
+      "avg_task_time": 0.02808019999647513,
+      "min_task_time": 0.01902229990810156,
+      "max_task_time": 0.05481609993148595,
+      "task_times": [
+        0.02692690002731979,
+        0.023417200078256428,
+        0.020667499979026616,
+        0.05481609993148595,
+        0.02044450002722442,
+        0.020913299988023937,
+        0.021940500009804964,
+        0.01902229990810156,
+        0.01938810001593083,
+        0.05326559999957681
+      ],
+      "worker_busy": {
+        "pid-23452": 0.2808019999647513
+      },
+      "worker_utilization": {
+        "pid-23452": 0.9436908265246184
+      },
+      "task_records": null,
+      "extra": {
+        "measurement_schema": 2,
+        "worker_task_counts": {
+          "pid-23452": 10
+        }
+      }
+    }
+  ],
+  "fault_events": [],
+  "events_truncated": 0,
+  "fault_summary": null,
+  "wall_time": 3.5755356999579817,
+  "execution_config": {
+    "requested": {
+      "engine": "monte_carlo",
+      "mode": "sequential",
+      "data_size": 100000,
+      "n_workers": 1,
+      "chunk_size": null,
+      "scheduling": "dynamic",
+      "repetitions": 3,
+      "seed": 42,
+      "algorithm": null,
+      "params": {},
+      "name": "exp_20261208_015620_6c6c830b57b143f4b91a5f9783230c74"
+    },
+    "effective": {
+      "mode": "sequential",
+      "n_workers": 1,
+      "chunk_size": 10000,
+      "scheduling": "dynamic",
+      "n_tasks": 10
+    },
+    "seed": 42,
+    "repetitions": 3,
+    "environment": {
+      "python": "3.12.10",
+      "platform": "Windows-11-10.0.26200-SP0",
+      "cpu_count": 8
+    }
+  },
+  "result_summary": {
+    "engine": "monte_carlo",
+    "algorithm": null,
+    "seed": 42,
+    "dataset_checksum": null,
+    "runs": [
+      {
+        "repetition": 1,
+        "status": "completed",
+        "error": null,
+        "summary": {
+          "n_simulations": 100000,
+          "initial_value": 1000000.0,
+          "mean_return": 0.006955946536236028,
+          "std_return": 0.015075683039553743,
+          "expected_final_value": 1006955.9465362361,
+          "probability_of_loss": 0.32643,
+          "se_mean_return": 4.767349568776013e-05,
+          "se_probability_of_loss": 0.0014828130532875679,
+          "worst_return": -0.05548070748463918,
+          "best_return": 0.07517048915134561,
+          "var": {
+            "0.95": {
+              "return": 0.017596540658135124,
+              "usd": 17596.540658135124
+            },
+            "0.99": {
+              "return": 0.02740973230307847,
+              "usd": 27409.732303078472
+            }
+          },
+          "expected_shortfall": {
+            "0.95": {
+              "return": 0.02363127934706696,
+              "usd": 23631.27934706696
+            },
+            "0.99": {
+              "return": 0.03216358968525558,
+              "usd": 32163.58968525558
+            }
+          },
+          "var_resolution_usd": 36.17988808508047,
+          "warnings": [],
+          "statistics_available": true,
+          "unfinished_chunks": 0
+        }
+      },
+      {
+        "repetition": 2,
+        "status": "completed",
+        "error": null,
+        "summary": {
+          "n_simulations": 100000,
+          "initial_value": 1000000.0,
+          "mean_return": 0.006955946536236028,
+          "std_return": 0.015075683039553743,
+          "expected_final_value": 1006955.9465362361,
+          "probability_of_loss": 0.32643,
+          "se_mean_return": 4.767349568776013e-05,
+          "se_probability_of_loss": 0.0014828130532875679,
+          "worst_return": -0.05548070748463918,
+          "best_return": 0.07517048915134561,
+          "var": {
+            "0.95": {
+              "return": 0.017596540658135124,
+              "usd": 17596.540658135124
+            },
+            "0.99": {
+              "return": 0.02740973230307847,
+              "usd": 27409.732303078472
+            }
+          },
+          "expected_shortfall": {
+            "0.95": {
+              "return": 0.02363127934706696,
+              "usd": 23631.27934706696
+            },
+            "0.99": {
+              "return": 0.03216358968525558,
+              "usd": 32163.58968525558
+            }
+          },
+          "var_resolution_usd": 36.17988808508047,
+          "warnings": [],
+          "statistics_available": true,
+          "unfinished_chunks": 0
+        }
+      },
+      {
+        "repetition": 3,
+        "status": "completed",
+        "error": null,
+        "summary": {
+          "n_simulations": 100000,
+          "initial_value": 1000000.0,
+          "mean_return": 0.006955946536236028,
+          "std_return": 0.015075683039553743,
+          "expected_final_value": 1006955.9465362361,
+          "probability_of_loss": 0.32643,
+          "se_mean_return": 4.767349568776013e-05,
+          "se_probability_of_loss": 0.0014828130532875679,
+          "worst_return": -0.05548070748463918,
+          "best_return": 0.07517048915134561,
+          "var": {
+            "0.95": {
+              "return": 0.017596540658135124,
+              "usd": 17596.540658135124
+            },
+            "0.99": {
+              "return": 0.02740973230307847,
+              "usd": 27409.732303078472
+            }
+          },
+          "expected_shortfall": {
+            "0.95": {
+              "return": 0.02363127934706696,
+              "usd": 23631.27934706696
+            },
+            "0.99": {
+              "return": 0.03216358968525558,
+              "usd": 32163.58968525558
+            }
+          },
+          "var_resolution_usd": 36.17988808508047,
+          "warnings": [],
+          "statistics_available": true,
+          "unfinished_chunks": 0
+        }
+      }
+    ]
+  }
+}

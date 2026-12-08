@@ -1,0 +1,304 @@
+{
+  "schema_version": 2,
+  "id": "exp_20261208_015752_0a74c2c3bff043b2a02e11b5e1060e46",
+  "name": "exp_20261208_015752_0a74c2c3bff043b2a02e11b5e1060e46",
+  "created_at": "2026-12-08T01:57:52.235863",
+  "config": {
+    "engine": "graph",
+    "mode": "sequential",
+    "data_size": 100000,
+    "n_workers": 1,
+    "chunk_size": null,
+    "scheduling": "dynamic",
+    "repetitions": 3,
+    "seed": 42,
+    "algorithm": "pagerank",
+    "params": {},
+    "name": ""
+  },
+  "status": "completed",
+  "error": null,
+  "records": [
+    {
+      "engine": "graph_pagerank",
+      "experiment": "exp_20261208_015752_0a74c2c3bff043b2a02e11b5e1060e46",
+      "mode": "sequential",
+      "scheduling": null,
+      "n_workers": 1,
+      "data_size": 100000,
+      "chunk_size": null,
+      "n_tasks": 1,
+      "status": "completed",
+      "fault_injected": false,
+      "execution_time": 0.6563665000721812,
+      "startup_time": null,
+      "total_time": null,
+      "data_load_time": null,
+      "avg_cpu_percent": 16.247678261612517,
+      "peak_cpu_percent": 20.555856555784683,
+      "cpu_seconds": 0.90625,
+      "cores_used": 1.2998142609290013,
+      "peak_memory_mb": 156.62109375,
+      "memory_increase_mb": 17.6875,
+      "memory_limit_mb": null,
+      "memory_peak_ratio": null,
+      "completed_tasks": 1,
+      "failed_tasks": 0,
+      "communication_overhead": null,
+      "overhead_fraction": null,
+      "load_imbalance": null,
+      "avg_task_time": null,
+      "min_task_time": null,
+      "max_task_time": null,
+      "task_times": null,
+      "worker_busy": null,
+      "worker_utilization": null,
+      "task_records": null,
+      "extra": {
+        "measurement_schema": 2,
+        "iterations": 17,
+        "chunks": 1,
+        "monitor_window_seconds": 0.6972150000510737,
+        "monitor_scope": "whole call",
+        "cpu_timer_resolution": 0.015625
+      }
+    },
+    {
+      "engine": "graph_pagerank",
+      "experiment": "exp_20261208_015752_0a74c2c3bff043b2a02e11b5e1060e46",
+      "mode": "sequential",
+      "scheduling": null,
+      "n_workers": 1,
+      "data_size": 100000,
+      "chunk_size": null,
+      "n_tasks": 1,
+      "status": "completed",
+      "fault_injected": false,
+      "execution_time": 0.8107086999807507,
+      "startup_time": null,
+      "total_time": null,
+      "data_load_time": null,
+      "avg_cpu_percent": 17.132096062756602,
+      "peak_cpu_percent": 30.096617383121,
+      "cpu_seconds": 1.1875,
+      "cores_used": 1.3705676850205282,
+      "peak_memory_mb": 157.015625,
+      "memory_increase_mb": 19.31640625,
+      "memory_limit_mb": null,
+      "memory_peak_ratio": null,
+      "completed_tasks": 1,
+      "failed_tasks": 0,
+      "communication_overhead": null,
+      "overhead_fraction": null,
+      "load_imbalance": null,
+      "avg_task_time": null,
+      "min_task_time": null,
+      "max_task_time": null,
+      "task_times": null,
+      "worker_busy": null,
+      "worker_utilization": null,
+      "task_records": null,
+      "extra": {
+        "measurement_schema": 2,
+        "iterations": 17,
+        "chunks": 1,
+        "monitor_window_seconds": 0.8664293000474572,
+        "monitor_scope": "whole call",
+        "cpu_timer_resolution": 0.015625
+      }
+    },
+    {
+      "engine": "graph_pagerank",
+      "experiment": "exp_20261208_015752_0a74c2c3bff043b2a02e11b5e1060e46",
+      "mode": "sequential",
+      "scheduling": null,
+      "n_workers": 1,
+      "data_size": 100000,
+      "chunk_size": null,
+      "n_tasks": 1,
+      "status": "completed",
+      "fault_injected": false,
+      "execution_time": 0.806966699892655,
+      "startup_time": null,
+      "total_time": null,
+      "data_load_time": null,
+      "avg_cpu_percent": 16.84967301235941,
+      "peak_cpu_percent": 24.334670647230084,
+      "cpu_seconds": 1.140625,
+      "cores_used": 1.3479738409887527,
+      "peak_memory_mb": 162.4375,
+      "memory_increase_mb": 19.5546875,
+      "memory_limit_mb": null,
+      "memory_peak_ratio": null,
+      "completed_tasks": 1,
+      "failed_tasks": 0,
+      "communication_overhead": null,
+      "overhead_fraction": null,
+      "load_imbalance": null,
+      "avg_task_time": null,
+      "min_task_time": null,
+      "max_task_time": null,
+      "task_times": null,
+      "worker_busy": null,
+      "worker_utilization": null,
+      "task_records": null,
+      "extra": {
+        "measurement_schema": 2,
+        "iterations": 17,
+        "chunks": 1,
+        "monitor_window_seconds": 0.846177399973385,
+        "monitor_scope": "whole call",
+        "cpu_timer_resolution": 0.015625
+      }
+    }
+  ],
+  "fault_events": [],
+  "events_truncated": 0,
+  "fault_summary": null,
+  "wall_time": 7.932803699979559,
+  "execution_config": {
+    "requested": {
+      "engine": "graph",
+      "mode": "sequential",
+      "data_size": 100000,
+      "n_workers": 1,
+      "chunk_size": null,
+      "scheduling": "dynamic",
+      "repetitions": 3,
+      "seed": 42,
+      "algorithm": "pagerank",
+      "params": {},
+      "name": "exp_20261208_015752_0a74c2c3bff043b2a02e11b5e1060e46"
+    },
+    "effective": {
+      "mode": "sequential",
+      "n_workers": 1,
+      "chunk_size": null,
+      "scheduling": null,
+      "n_tasks": 1
+    },
+    "seed": 42,
+    "repetitions": 3,
+    "environment": {
+      "python": "3.12.10",
+      "platform": "Windows-11-10.0.26200-SP0",
+      "cpu_count": 8
+    }
+  },
+  "result_summary": {
+    "engine": "graph",
+    "algorithm": "pagerank",
+    "seed": 42,
+    "dataset_checksum": null,
+    "runs": [
+      {
+        "repetition": 1,
+        "status": "completed",
+        "error": null,
+        "summary": {
+          "algorithm": "pagerank",
+          "num_nodes": 100000,
+          "iterations_run": 17,
+          "converged": true,
+          "final_diff": 6.021102588096427e-07,
+          "damping": 0.85,
+          "scores_sum": 0.9999999999999998,
+          "top_nodes": [
+            [
+              18078,
+              2.458784370764936e-05
+            ],
+            [
+              4721,
+              2.263504927854e-05
+            ],
+            [
+              16736,
+              2.2589237422796545e-05
+            ],
+            [
+              58974,
+              2.2158827981487877e-05
+            ],
+            [
+              41638,
+              2.210544632978191e-05
+            ]
+          ]
+        }
+      },
+      {
+        "repetition": 2,
+        "status": "completed",
+        "error": null,
+        "summary": {
+          "algorithm": "pagerank",
+          "num_nodes": 100000,
+          "iterations_run": 17,
+          "converged": true,
+          "final_diff": 6.021102588096427e-07,
+          "damping": 0.85,
+          "scores_sum": 0.9999999999999998,
+          "top_nodes": [
+            [
+              18078,
+              2.458784370764936e-05
+            ],
+            [
+              4721,
+              2.263504927854e-05
+            ],
+            [
+              16736,
+              2.2589237422796545e-05
+            ],
+            [
+              58974,
+              2.2158827981487877e-05
+            ],
+            [
+              41638,
+              2.210544632978191e-05
+            ]
+          ]
+        }
+      },
+      {
+        "repetition": 3,
+        "status": "completed",
+        "error": null,
+        "summary": {
+          "algorithm": "pagerank",
+          "num_nodes": 100000,
+          "iterations_run": 17,
+          "converged": true,
+          "final_diff": 6.021102588096427e-07,
+          "damping": 0.85,
+          "scores_sum": 0.9999999999999998,
+          "top_nodes": [
+            [
+              18078,
+              2.458784370764936e-05
+            ],
+            [
+              4721,
+              2.263504927854e-05
+            ],
+            [
+              16736,
+              2.2589237422796545e-05
+            ],
+            [
+              58974,
+              2.2158827981487877e-05
+            ],
+            [
+              41638,
+              2.210544632978191e-05
+            ]
+          ]
+        }
+      }
+    ]
+  }
+}
