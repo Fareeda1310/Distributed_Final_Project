@@ -164,6 +164,9 @@ class FaultTolerantRunner:
                 "elapsed": time.perf_counter() - t0,
                 "active_workers": len(known_workers),
                 "retried_tasks": sum(1 for a in attempts if a > 1),
+                # live view: tasks re-run after an error + tasks that were on a worker the engine has detected as lost
+                "rescheduled_tasks": len({i for i, a in enumerate(attempts) if a > 1}
+                                         | (set(killed[2]) if killed is not None and lost_workers else set())),
                 "worker_failures": len(lost_workers),
             })
 

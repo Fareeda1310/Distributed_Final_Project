@@ -132,12 +132,11 @@ class ConfigureScreen(BaseScreen):
         ctk.CTkFrame(b, height=1, fg_color=S.BORDER).pack(fill="x", pady=S.PAD_S)
         row = ctk.CTkFrame(b, fg_color="transparent")
         row.pack(fill="x")
-        self.inspect_btn = ctk.CTkButton(row, text="Inspect local dataset file…", width=210, height=32,
+        self.inspect_btn = ctk.CTkButton(row, text="Load dataset file…", width=210, height=32,
                                          fg_color=S.NEUTRAL_BTN, hover_color=S.NEUTRAL_BTN_HOVER,
                                          command=self._choose_file, font=S.font(12))
         self.inspect_btn.pack(side="left")
-        self.file_info = self._label(b, "No file inspected. The Experiment Manager cannot take a dataset path yet, so "
-                                        "an inspected file is checked but NOT used by the run.", wrap=560)
+        self.file_info = self._label(b, self._default_file_text(None), wrap=560)
         self.file_info.pack(fill="x", pady=(S.PAD_S, 0))
 
     def _build_execution_card(self):
@@ -273,6 +272,7 @@ class ConfigureScreen(BaseScreen):
             btn.pack(side="left", padx=(0, S.PAD_XS))
             self.preset_buttons.append(btn)
         self.dataset_info.configure(text=self.controller.adapter.describe_builtin_dataset(key))
+        self.file_info.configure(text=self._default_file_text(key), text_color=S.TEXT_MUTED)   # never keep another engine's file
         # mode
         if self.mode_var.get() not in info.modes:
             self.mode_var.set(info.modes[0])
@@ -372,6 +372,30 @@ class ConfigureScreen(BaseScreen):
         if path:
             self.inspect_file(path)
 
+    @staticmethod
+    def _default_file_text(engine_key):
+        if engine_key == "kmeans":
+            return "No file loaded: points are generated. Load an investors CSV to cluster that file instead."
+        if engine_key == "graph":
+            return ("No file loaded: the graph is generated. Load network_edges.csv or network_nodes.csv "
+                    "(both must be in the same folder) to use that network.")
+        if engine_key:
+            return "This engine always uses its built-in data; a file can only be inspected, not used."
+        return "No file loaded."
+
+    def _apply_file(self, info):
+        """Puts a loaded file into the run's parameters. True = the run will really use it."""
+        updates = info.get("param_updates") or {}
+        if not info.get("ok") or not updates:
+            return False
+        if any(key not in self._param_widgets for key in updates):
+            return False
+        for key, value in updates.items():
+            self._param_widgets[key].set(value)
+        if info.get("data_size"):
+            self.size_field.set(_fmt_size(info["data_size"]))
+        return True
+
     def inspect_file(self, path):
         info = self.controller.adapter.inspect_dataset(path, getattr(self, "_engine_key", None))
         lines = [f"{info['name']} - {info['kind'] or 'unknown'}"]
@@ -380,11 +404,14 @@ class ConfigureScreen(BaseScreen):
         elif info["columns"]:
             lines.append(f"{len(info['columns'])} columns (file too large to count rows quickly)")
         lines += [f"Error: {e}" for e in info["errors"]] + [f"Note: {w}" for w in info["warnings"]]
-        lines.append("Inspected only - the Experiment Manager cannot use a dataset path yet, so the run will use "
-                     "the engine's own data.")
+        if self._apply_file(info):
+            lines.append(f"This file WILL be used by the run ({self.size_field.get()} "
+                         f"{self.engine.size_label.lower() if self.engine else 'items'}; lower the number to use only the first rows).")
+        elif info["ok"]:
+            lines.append("Inspected only - this engine cannot use a dataset file, so the run will use its own data.")
         self.file_info.configure(text="\n".join(lines), text_color=S.SUCCESS if info["ok"] else S.DANGER)
-        self.ctx.notify("Dataset file looks valid." if info["ok"] else "Dataset file has problems.",
-                        "info" if info["ok"] else "error")
+        self.ctx.notify(("Dataset file loaded." if info.get("used_by_backend") else "Dataset file looks valid.")
+                        if info["ok"] else "Dataset file has problems.", "info" if info["ok"] else "error")
         return info
 
     # ================================================================== form / validation
@@ -484,8 +511,8 @@ class ConfigureScreen(BaseScreen):
         if self.controller.is_busy:
             self.ctx.notify("Cannot reset while an experiment is running.", "warning")
             return
-        self.file_info.configure(text="No file inspected. The Experiment Manager cannot take a dataset path yet, so "
-                                      "an inspected file is checked but NOT used by the run.", text_color=S.TEXT_MUTED)
+        self.file_info.configure(text=self._default_file_text(getattr(self, "_engine_key", None)),
+                                 text_color=S.TEXT_MUTED)
         if self._available:
             self._building = True
             self._select_engine(self._available[0].key, initial=True)

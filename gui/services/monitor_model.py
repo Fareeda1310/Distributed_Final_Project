@@ -305,7 +305,7 @@ class MonitorModel:
 
         for attr, label, level in (("worker_failures", "Worker failure detected", "error"),
                                    ("retried_tasks", "Tasks re-scheduled after a failure", "warning")):
-            value = raw.get(attr)
+            value = raw.get("rescheduled_tasks") if attr == "retried_tasks" and raw.get("rescheduled_tasks") is not None else raw.get(attr)
             if value is None:
                 continue
             before = getattr(run, attr) or 0

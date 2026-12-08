@@ -123,4 +123,9 @@ def test_dataset_file_inspection_in_ui(app):
     cs = app.screens["configure"]
     cs.select_engine("graph")
     info = cs.inspect_file("data/financial_analytics_dataset/network_edges.csv")
-    assert info["ok"] and "graph edge list" in cs.file_info.cget("text") and "NOT" not in "" and "run will use" in cs.file_info.cget("text")
+    assert info["ok"] and "graph edge list" in cs.file_info.cget("text") and "WILL be used" in cs.file_info.cget("text")
+    assert cs._param_widgets["dataset_dir"].get().endswith("financial_analytics_dataset")
+    cs.select_engine("kmeans")            # another engine's file info is never kept
+    assert "WILL be used" not in cs.file_info.cget("text")
+    info = cs.inspect_file("data/financial_analytics_dataset/investors.csv")
+    assert info["ok"] and cs._param_widgets["dataset_path"].get().endswith("investors.csv")

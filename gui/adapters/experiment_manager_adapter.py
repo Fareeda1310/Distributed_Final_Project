@@ -113,8 +113,10 @@ _CATALOGUE = {
         # registers it. They are only shown once the engine is genuinely available.
         params=[ParamSpec("n_clusters", "Number of clusters (k)", "int", 5, 2),
                 ParamSpec("max_iterations", "Max iterations", "int", 100, 1),
-                ParamSpec("tolerance", "Convergence tolerance", "float", 1e-4, 0, exclusive_minimum=True)],
-        dataset_note="Investor dataset (data/investors_1M.csv or generated synthetic investors).",
+                ParamSpec("tolerance", "Convergence tolerance", "float", 1e-4, 0, exclusive_minimum=True),
+                ParamSpec("dataset_path", "Dataset file (optional)", "str", None, None,
+                          help="Investors CSV (filled by 'Load dataset file'). Blank = generated synthetic data.")],
+        dataset_note="Generated synthetic investors, or an investors CSV chosen with 'Load dataset file' (the first N rows are used).",
         module="kmeans_engine"),
     "graph": dict(
         label="Graph Analytics",
@@ -122,12 +124,21 @@ _CATALOGUE = {
         algorithms=[("pagerank", "PageRank"), ("degree", "Degree centrality"),
                     ("bfs", "BFS"), ("shortest_path", "Shortest path")],
         fixed_operation="", modes=list(MODES), size_label="Number of nodes", size_default=5_000,
-        size_presets=[5_000, 20_000, 100_000], supports_scheduling=False, supports_chunk_size=True,
+        size_presets=[5_000, 20_000, 100_000], supports_scheduling=True, supports_chunk_size=True,
         params=[ParamSpec("avg_degree", "Average degree", "int", 10, 1,
                           help="Average number of edges per generated node."),
                 ParamSpec("n_sources", "BFS source nodes", "int", 50, 1, when={"algorithm": "bfs"}),
-                ParamSpec("n_pairs", "Shortest-path pairs", "int", 50, 1, when={"algorithm": "shortest_path"})],
-        dataset_note="A random synthetic graph is generated from the node count and seed.",
+                ParamSpec("n_pairs", "Shortest-path pairs", "int", 50, 1, when={"algorithm": "shortest_path"}),
+                ParamSpec("kill_worker_after", "Kill a worker after (s)", "float", None, 0.0,
+                          modes=("distributed",), exclusive_minimum=True,
+                          help="PageRank / degree / BFS: terminates one worker N seconds in."),
+                ParamSpec("task_delay", "Demo task delay (s)", "float", 0.0, 0.0, modes=("distributed",),
+                          help="Slows each task so the failure is visible. Keep 0 for benchmarks."),
+                ParamSpec("balance_edges", "Balance chunks by edges (0/1)", "int", 0, 0, modes=("distributed",),
+                          help="Load balancing for PageRank / degree: equal work instead of equal node counts."),
+                ParamSpec("dataset_dir", "Dataset folder (optional)", "str", None, None,
+                          help="Folder with network_nodes.csv and network_edges.csv; replaces the generated graph.")],
+        dataset_note="A random synthetic graph is generated from the node count and seed, unless a dataset is loaded.",
         module="graph_analytics"),
     "monte_carlo": dict(
         label="Monte Carlo",
@@ -166,9 +177,8 @@ ENGINE_ORDER = ("kmeans", "graph", "monte_carlo", "fault_tolerance")
 # Things the Experiment Manager / engines cannot do today. Shown in the integration guide and
 # available at runtime through ``adapter.known_gaps()`` so nothing is hidden from the user.
 BACKEND_GAPS = (
-    "ExperimentConfig has no dataset-path field: Monte Carlo always loads data/market_*.csv and the "
-    "graph engine always generates a synthetic graph, so a local dataset file can be inspected in the GUI "
-    "but cannot be passed to a run.",
+    "Dataset files: K-Means (params.dataset_path) and Graph (params.dataset_dir) can load a file chosen in the "
+    "GUI; Monte Carlo always loads data/market_*.csv, so a file for it can only be inspected.",
     "fault_tolerance: the package lives in the folder 'fault tolerance/fault_tolerance' (note the space); the "
     "adapter and the runner put that folder on sys.path on demand. The engine records no CPU / memory figures "
     "(it is not wrapped by performance.profile_call).",
@@ -316,6 +326,8 @@ class ExperimentManagerAdapter:
             return False, None
         name = f"param:{spec.key}"
         text = str(raw).strip()
+        if spec.kind == "str":
+            return True, text.strip('"')
         try:
             if spec.kind == "int":
                 value = int(text.replace(",", ""))
@@ -440,6 +452,9 @@ class ExperimentManagerAdapter:
     # ------------------------------------------------------------ capabilities
     def stop_support(self, config):
         """What "Stop" can really do for this configuration (honest, per engine)."""
+        if (config.engine == "graph" and config.mode == "distributed"
+                and (config.algorithm or "pagerank") in ("pagerank", "degree", "bfs")):
+            return StopSupport(True, "task", "Stops the distributed run and cancels unfinished tasks.")
         if config.engine == "graph":
             if config.repetitions > 1:
                 return StopSupport(True, "repetition",
@@ -451,8 +466,8 @@ class ExperimentManagerAdapter:
         return StopSupport(True, "task", "Stops after the tasks that are currently running finish.")
 
     def supports_progress(self, engine_key):
-        """True when the engine's runner calls progress_cb (graph does not)."""
-        return engine_key in ("monte_carlo", "fault_tolerance")
+        """True when the engine's runner calls progress_cb (graph: distributed mode only)."""
+        return engine_key in ("monte_carlo", "fault_tolerance", "graph")
 
     # ------------------------------------------------------------ running
     def submit_experiment(self, config, progress_cb=None, stop_event=None):
@@ -553,11 +568,12 @@ class ExperimentManagerAdapter:
             except OSError:
                 lines.append("Warning: the market data files in data/ could not be read.")
         elif engine_key == "graph":
-            lines.append("Nothing is loaded from disk: the graph is generated for every run.")
+            lines.append("Generated for every run unless you load network_nodes.csv / network_edges.csv.")
         return "\n".join(lines)
 
     def inspect_dataset(self, path, engine_key=None):
-        """Inspect a local CSV file. Inspection only: the backend cannot take a dataset path yet."""
+        """Inspect a local CSV file. For K-Means and Graph the result carries ``param_updates`` that make the run use it
+        (``used_by_backend`` True); for the other engines the file is inspected only."""
         result = {"ok": False, "path": str(path), "name": os.path.basename(str(path)), "size_bytes": None,
                   "rows": None, "columns": [], "kind": None, "compatible_engines": [], "errors": [],
                   "warnings": [], "used_by_backend": False}
@@ -595,6 +611,8 @@ class ExperimentManagerAdapter:
             result["kind"], result["compatible_engines"] = "market asset parameters", ["monte_carlo"]
         elif "date" in cols and len(columns) > 2:
             result["kind"], result["compatible_engines"] = "market daily returns", ["monte_carlo"]
+        elif "node_id" in cols:
+            result["kind"], result["compatible_engines"] = "graph node list", ["graph"]
         elif "investor_id" in cols:
             result["kind"], result["compatible_engines"] = "investor profiles", ["kmeans"]
         else:
@@ -603,5 +621,17 @@ class ExperimentManagerAdapter:
         if engine_key and result["compatible_engines"] and engine_key not in result["compatible_engines"]:
             result["errors"].append(f"This looks like a {result['kind']}, which the selected engine does not use "
                                     f"(it is for: {', '.join(result['compatible_engines'])}).")
+        if not result["errors"] and engine_key == "kmeans" and "kmeans" in result["compatible_engines"]:
+            result["param_updates"] = {"dataset_path": str(path)}
+            result["data_size"] = result["rows"]
+        elif not result["errors"] and engine_key == "graph" and "graph" in result["compatible_engines"]:
+            folder = os.path.dirname(os.path.abspath(path))
+            nodes_file, edges_file = (os.path.join(folder, n) for n in ("network_nodes.csv", "network_edges.csv"))
+            if not (os.path.isfile(nodes_file) and os.path.isfile(edges_file)):
+                result["errors"].append("The graph needs network_nodes.csv AND network_edges.csv in the same folder.")
+            else:
+                result["param_updates"] = {"dataset_dir": folder}
+                result["data_size"] = _count_data_rows(nodes_file)
+        result["used_by_backend"] = bool(result.get("param_updates")) and not result["errors"]
         result["ok"] = not result["errors"]
         return result

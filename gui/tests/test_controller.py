@@ -155,7 +155,7 @@ def test_real_graph_experiment_end_to_end(controller):
     done = [e for e in events if e["event"] == Events.EXPERIMENT_COMPLETED][0]
     assert done["experiment"]["records"][0]["engine"] == "graph_degree"
     started = [e for e in events if e["event"] == Events.EXPERIMENT_STARTED][0]
-    assert started["supports_progress"] is False
+    assert started["supports_progress"] is True
     assert Events.EXPERIMENT_PROGRESS not in names(events)         # graph reports no progress: none fabricated
     assert controller.get_result(done["experiment_id"])["status"] == "completed"
     assert controller.get_history()[0]["id"] == done["experiment_id"]

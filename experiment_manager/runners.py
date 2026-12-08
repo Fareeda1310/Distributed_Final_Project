@@ -95,12 +95,20 @@ def run_graph(cfg, progress_cb=None, stop_event=None):
     algorithm = cfg.algorithm or "pagerank"
     p, w, chunk = cfg.params, cfg.n_workers, cfg.chunk_size
     # the graph is built BEFORE timing starts: only the algorithm is measured
-    graph = ga.generate_synthetic_graph(cfg.data_size, avg_degree=p.get("avg_degree", 10),
-                                        seed=cfg.seed)
+    folder = p.get("dataset_dir")
+    if folder:
+        graph, _ = ga.load_graph(os.path.join(folder, "network_nodes.csv"),
+                                 os.path.join(folder, "network_edges.csv"))
+    else:
+        graph = ga.generate_synthetic_graph(cfg.data_size, avg_degree=p.get("avg_degree", 10), seed=cfg.seed)
     rng = random.Random(cfg.seed)
     nodes = list(graph.node_ids)
+    n_nodes = graph.num_nodes if folder else cfg.data_size     # a loaded dataset has its own size
     sources = nodes[:min(p.get("n_sources", 50), len(nodes))]
     pairs = [(rng.choice(nodes), rng.choice(nodes)) for _ in range(p.get("n_pairs", 50))]
+
+    if cfg.mode == "distributed" and algorithm in ("pagerank", "degree", "bfs"):
+        return _run_graph_distributed(cfg, graph, sources, progress_cb, stop_event)
 
     calls = {
         ("pagerank", "sequential"): lambda: ga.pagerank_sequential(graph),
@@ -120,12 +128,58 @@ def run_graph(cfg, progress_cb=None, stop_event=None):
         raise ValueError(f"unknown graph algorithm {algorithm!r}")
 
     result, perf = profile_call(calls[(algorithm, cfg.mode)])
-    record = record_from_graph_result(result, cfg.data_size, perf=perf, experiment=cfg.name,
+    record = record_from_graph_result(result, n_nodes, perf=perf, experiment=cfg.name,
                                       engine=f"graph_{algorithm}")
     # the engines do not know the requested worker count in sequential mode
     record["n_workers"] = 1 if cfg.mode == "sequential" else w
     return {"record": record, "status": "completed", "fault_events": [],
             "summary": _safe_summary(_graph_summary, algorithm, result)}
+
+
+def _run_graph_distributed(cfg, graph, sources, progress_cb, stop_event):
+    _ensure_fault_tolerance_importable()
+    from performance import make_record, profile_call
+    from performance.adapters import _monitor_extra, _perf_fields, worker_stats, worker_task_counts
+    from performance.metrics import load_imbalance
+    from . import graph_ft
+
+    # CPU / RAM are measured over the timed phase only (cluster start-up and the sequential check are outside it)
+    run_out, perf = profile_call(
+        lambda **hooks: graph_ft.run(cfg, graph, sources, progress_cb, stop_event, **hooks), timed_phase=True)
+    reports, events, status, elapsed, summary, total = run_out
+    elapsed = max(elapsed, 1e-9)
+
+    # worker spans (pid, start, end) reported by the workers themselves -> timeline, busy time, utilisation
+    spans = [part[0] for rep in reports for part in (rep["results"] or []) if part]
+    first = min((s[1] for s in spans), default=0)
+    timeline = [[str(w), a - first, b - first] for w, a, b in spans]
+    span_records = [{"worker": str(w), "seconds": b - a} for w, a, b in spans]
+    task_times, busy, util = worker_stats(span_records, elapsed)
+    times = [r["task_time"] for rep in reports for r in rep["task_records"]
+             if isinstance(r.get("task_time"), (int, float))] or task_times
+
+    fields = {}
+    if busy:
+        fields.update(worker_busy=busy, worker_utilization=util, worker_task_counts=worker_task_counts(span_records))
+        if len(busy) >= 2:
+            fields["load_imbalance"] = load_imbalance(list(busy.values()))
+    if task_times:
+        # communication overhead (estimate): wall time minus the best possible compute time (sum of task times / workers).
+        # It also contains scheduling, serialisation and idle waiting, exactly like the other engines' estimate.
+        comm = max(0.0, elapsed - sum(task_times) / max(1, cfg.n_workers))
+        fields.update(communication_overhead=comm, overhead_fraction=comm / elapsed)
+    if times:
+        fields.update(avg_task_time=sum(times) / len(times), min_task_time=min(times), max_task_time=max(times))
+
+    record = make_record(
+        f"graph_{summary['algorithm']}", "distributed", cfg.n_workers, summary.get("num_nodes") or cfg.data_size, elapsed,
+        experiment=cfg.name, scheduling=cfg.scheduling, task_times=times, n_tasks=total("n_tasks"),
+        chunk_size=summary.get("chunk_size"), completed_tasks=total("completed_tasks"),
+        failed_tasks=total("failed_tasks"), lost_tasks=total("lost_tasks"), retried_tasks=total("retried_tasks"),
+        worker_failures=total("worker_failures"), status=status, timeline=timeline[:2000],
+        fault_injected=cfg.params.get("kill_worker_after") is not None,
+        **fields, **_monitor_extra(perf), **_perf_fields(perf))
+    return {"record": record, "status": status, "fault_events": events, "summary": summary}
 
 
 def _graph_summary(algorithm, result, top_k=5):
@@ -240,9 +294,9 @@ def default_kmeans_chunk_size(data_size):
 
 
 def run_kmeans(cfg, progress_cb=None, stop_event=None):
-    """data_size = number of points (synthetic investors, standardized).
+    """data_size = number of points (synthetic investors, standardized, or the first data_size rows of ``dataset_path``).
 
-    params (all optional): n_clusters (5), max_iterations (100), tolerance (1e-4).
+    params (all optional): n_clusters (5), max_iterations (100), tolerance (1e-4), dataset_path (CSV of investors).
     Distributed mode only (Phase 3 / P3): kill_worker_after (seconds; kills one worker during the fit),
     max_retries (3) and retry_base_delay (0.0 = immediate) for the recovery of lost chunks.
     ``cfg.seed`` seeds BOTH the synthetic dataset and the initial centroids, so every mode of
@@ -272,7 +326,14 @@ def run_kmeans(cfg, progress_cb=None, stop_event=None):
 
     # Data and initial centroids are prepared BEFORE timing starts: only the fit is measured.
     t_data = time.perf_counter()
-    dataset = prepare_dataset(generate_synthetic_investors(cfg.data_size, seed=cfg.seed))
+    dataset_path = p.get("dataset_path")
+    if dataset_path:          # a CSV chosen in the GUI: the first data_size rows are used (data_size <= rows in the file)
+        if not os.path.isfile(dataset_path):
+            raise FileNotFoundError(f"Dataset file not found: {dataset_path}")
+        from kmeans_engine.data_loading import load_investors
+        dataset = prepare_dataset(load_investors(dataset_path), n_rows=cfg.data_size)
+    else:
+        dataset = prepare_dataset(generate_synthetic_investors(cfg.data_size, seed=cfg.seed))
     centroids = kmeans_core.initialize_centroids(dataset.features, n_clusters, cfg.seed)
     data = dataset.features
     data_load_time = time.perf_counter() - t_data          # reported separately (timing contract), not in execution_time

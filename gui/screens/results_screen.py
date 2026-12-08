@@ -31,7 +31,7 @@ from ..components.status_badge import StatusBadge, status_style
 from ..services import results_model as RM
 from ..services.background import run_in_background
 from ..services.event_bus import Events
-from ..services.formatting import NA, fmt_int, fmt_mb, fmt_percent, fmt_ratio, fmt_seconds, fmt_text
+from ..services.formatting import NA, fmt_int, is_number, fmt_mb, fmt_percent, fmt_ratio, fmt_seconds, fmt_text
 from .base_screen import BaseScreen
 
 ENGINE_ALL = "__all__"
@@ -369,6 +369,8 @@ class ResultsScreen(BaseScreen):
                 "startup time": [(p["rep"], p["startup_time"]) for p in series if p["startup_time"] is not None]},
                 xlabel="repetition", ylabel="seconds", height=2.1)
 
+        _worker_timeline(root, exp)
+
         util = RM.worker_utilization(exp)
         if util:
             util_card = Card(root, "Worker utilisation (mean over repetitions)")
@@ -500,6 +502,27 @@ class ResultsScreen(BaseScreen):
         table.set_rows(rows)
         table.pack(fill="x")
 
+        done = [r for r in group.rows if r["execution_time"] is not None]
+        if done:
+            ctk.CTkLabel(card.body, text="Execution time by configuration (s)", font=S.font(11, "bold")).pack(anchor="w")
+            _embed_bar_chart(card.body, [RM.short_config_label(r["mode"], r["n_workers"], r["scheduling"], r["chunk_size"],
+                                                               show_sched, show_chunk) for r in done],
+                             [r["execution_time"] for r in done], ylabel="seconds", height=2.6)
+        by_chunk = {}
+        for r in done:
+            if is_number(r["chunk_size"]) and r["mode"] != "sequential":
+                by_chunk.setdefault(f'{MODE_LABELS.get(r["mode"], r["mode"])} x{r["n_workers"]} {r["scheduling"]}',
+                                    []).append((int(r["chunk_size"]), r["execution_time"]))
+        by_chunk = {k: sorted(v) for k, v in by_chunk.items() if len({c for c, _t in v}) >= 2}
+        ctk.CTkLabel(card.body, text="Effect of chunk size on total execution time", font=S.font(11, "bold")).pack(
+            anchor="w", pady=(S.PAD_S, 0))
+        if by_chunk:
+            _embed_line_chart(card.body, by_chunk, xlabel="chunk size", ylabel="seconds", height=2.2)
+        else:
+            ctk.CTkLabel(card.body, text="Run the same configuration with at least two different chunk sizes "
+                                         "to see this chart.", font=S.font(11), text_color=S.TEXT_DISABLED,
+                         anchor="w", justify="left", wraplength=620).pack(fill="x", pady=S.PAD_S)
+
         if group.has_speedup:
             charts = ctk.CTkFrame(card.body, fg_color="transparent")
             charts.pack(fill="x", pady=(S.PAD_S, 0))
@@ -618,6 +641,44 @@ def _embed(parent, fig):
     return label
 
 
+def _worker_timeline(root, exp):
+    """Gantt: which worker ran which task, and when (last repetition that recorded it).
+
+    Drawn with the same static-PNG helper as every other chart (NOT FigureCanvasTkAgg, see ``_embed``).
+    Only distributed runs record the start / end of every task; for the other runs a note says so instead of
+    silently leaving the card out."""
+    data = exp if isinstance(exp, dict) else getattr(exp, "raw", None) or vars(exp)
+    spans = next((r.get("timeline") or (r.get("extra") or {}).get("timeline")
+                  for r in reversed(data.get("records") or []) if r.get("timeline") or
+                  (r.get("extra") or {}).get("timeline")), None)
+    card = Card(root, "Worker timeline", "Which worker ran which task, and when (shows load balance and idle time).")
+    card.pack(fill="x", pady=(S.PAD_M, 0))
+    if not spans:
+        ctk.CTkLabel(card.body, text="No timeline was recorded for this run. Task start / end times are recorded "
+                                     "by Distributed (Dask) graph runs (PageRank, Degree, BFS).",
+                     font=S.font(11), text_color=S.TEXT_DISABLED, anchor="w", justify="left", wraplength=620
+                     ).pack(fill="x", pady=S.PAD_S)
+        return
+    first_start = {}
+    for w, a, _b in spans:
+        first_start[w] = min(a, first_start.get(w, a))
+    workers = sorted(first_start, key=lambda w: first_start[w])
+    index = {w: i for i, w in enumerate(workers)}
+    fig, ax = _new_figure(max(1.8, 0.5 * len(workers) + 1.2))
+    total = max(max(b for _w, _a, b in spans) - min(a for _w, a, _b in spans), 1e-9)
+    min_width = total * 0.004            # display only: a task of a few microseconds would be an invisible hairline
+    for w, a, b in spans:
+        ax.barh(index[w], max(b - a, min_width), left=a, height=0.6, color=f"C{index[w] % 10}", linewidth=0)
+    ax.set_yticks(range(len(workers)))
+    ax.set_yticklabels([f"worker {i + 1}" for i in range(len(workers))], fontsize=7)
+    ax.invert_yaxis()
+    ax.set_xlabel("seconds since the first task started", fontsize=8)
+    fig.tight_layout()
+    _embed(card.body, fig)
+    ctk.CTkLabel(card.body, text=f"{len(spans)} task(s) on {len(workers)} worker process(es). Gaps = idle time; very short tasks are drawn at a minimum width.",
+                 font=S.font(11), text_color=S.TEXT_MUTED, anchor="w").pack(fill="x", pady=(S.PAD_XS, 0))
+
+
 def _embed_line_chart(parent, series, xlabel="", ylabel="", height=2.0, ideal=False):
     """``series``: {name: [(x, y), ...]}. Shows a short message instead of an empty axes if there's no data."""
     if not series or not any(points for points in series.values()):
@@ -653,6 +714,8 @@ def _embed_bar_chart(parent, labels, values, ylabel="", as_percent=False, height
     ys = [v * 100 if as_percent else v for v in values]
     ax.bar(range(len(labels)), ys, color=S.ACCENT)
     ax.set_xticks(range(len(labels)))
-    ax.set_xticklabels(labels, fontsize=7, rotation=0)
+    ax.set_xticklabels(labels, fontsize=7, rotation=0 if len(labels) <= 4 else 35,
+                       ha="center" if len(labels) <= 4 else "right")
+    fig.tight_layout()
     ax.set_ylabel(ylabel + (" (%)" if as_percent else ""), fontsize=8)
     _embed(parent, fig)

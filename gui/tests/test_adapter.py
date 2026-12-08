@@ -21,8 +21,8 @@ def test_algorithms_and_parameters(adapter):
     assert [a for a, _ in adapter.get_supported_algorithms("graph")] == ["pagerank", "degree", "bfs", "shortest_path"]
     assert adapter.get_supported_algorithms("monte_carlo") == []
     keys = lambda **kw: [p.key for p in adapter.get_supported_parameters(**kw)]      # noqa: E731
-    assert keys(engine_key="graph", algorithm="bfs") == ["avg_degree", "n_sources"]
-    assert keys(engine_key="graph", algorithm="degree") == ["avg_degree"]
+    assert {"avg_degree", "n_sources", "dataset_dir"} <= set(keys(engine_key="graph", algorithm="bfs"))
+    assert "avg_degree" in keys(engine_key="graph", algorithm="degree") and "n_sources" not in keys(engine_key="graph", algorithm="degree")
     assert "kill_worker_after" not in keys(engine_key="monte_carlo", mode="sequential")
     assert "kill_worker_after" in keys(engine_key="monte_carlo", mode="distributed")
 
@@ -88,7 +88,7 @@ def test_stop_support_is_honest(adapter):
     assert not adapter.stop_support(graph1).supported
     assert adapter.stop_support(graph3).granularity == "repetition"
     assert adapter.stop_support(mc).granularity == "task"
-    assert adapter.supports_progress("monte_carlo") and not adapter.supports_progress("graph")
+    assert adapter.supports_progress("monte_carlo") and adapter.supports_progress("graph")
 
 
 def test_submit_status_result_history_with_real_engine(adapter):
@@ -113,7 +113,14 @@ def test_monte_carlo_reports_progress_through_callback(adapter):
 
 def test_dataset_inspection(adapter, tmp_path):
     ok = adapter.inspect_dataset("data/financial_analytics_dataset/network_edges.csv", "graph")
-    assert ok["ok"] and ok["kind"] == "graph edge list" and ok["rows"] > 0 and not ok["used_by_backend"]
+    assert ok["ok"] and ok["kind"] == "graph edge list" and ok["rows"] > 0
+    assert ok["used_by_backend"] and ok["param_updates"]["dataset_dir"].endswith("financial_analytics_dataset")
+    assert ok["data_size"] == 20000          # the node count of network_nodes.csv, not the edge count
+    km = adapter.inspect_dataset("data/financial_analytics_dataset/investors.csv", "kmeans")
+    assert km["ok"] and km["used_by_backend"] and km["param_updates"]["dataset_path"].endswith("investors.csv")
+    assert not adapter.inspect_dataset("data/financial_analytics_dataset/investors.csv", "graph")["ok"]
+    mc = adapter.inspect_dataset("data/market_asset_parameters.csv", "monte_carlo")
+    assert mc["ok"] and not mc["used_by_backend"]          # Monte Carlo has no dataset parameter
     wrong = adapter.inspect_dataset("data/financial_analytics_dataset/network_edges.csv", "monte_carlo")
     assert not wrong["ok"] and wrong["errors"]
     assert not adapter.inspect_dataset(tmp_path / "nope.csv")["ok"]
